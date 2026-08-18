@@ -1,3 +1,21 @@
+from app.services.agent.llm import DeepSeekLLM
+
+
+class FakeStreamingDeepSeek(DeepSeekLLM):
+    """模拟 DeepSeek 流式:逐 token 回调,不联网。"""
+
+    def __init__(self):
+        super().__init__(api_key="test-key")
+
+    def chat_json(self, prompt):
+        return {"intent": "rag_qa", "confidence": 0.9}
+
+    def stream_chat(self, prompt, on_chunk):
+        for tok in ["您好", ",", "我是", "电商客服。"]:
+            on_chunk(tok)
+        return "您好,我是电商客服。"
+
+
 def _auth(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
@@ -142,6 +160,7 @@ def test_cors_preflight(client):
 
 
 def test_stream_message_events(client):
+    """降级(无 Key):整段回复作为单个 delta 下发。"""
     token = _register(client, "streamuser")
     sid = client.post("/api/sessions", json={}, headers=_auth(token)).json()["id"]
 
@@ -158,3 +177,33 @@ def test_stream_message_events(client):
     assert "event: start" in body
     assert "event: delta" in body
     assert "event: done" in body
+
+
+def test_stream_message_real_tokens(client, monkeypatch):
+    """配 Key(模拟):逐 token 推送,≥2 个 delta,done 带元数据。"""
+    from app.api import sessions as sessions_mod
+
+    fake = FakeStreamingDeepSeek()
+    monkeypatch.setattr(sessions_mod, "get_llm", lambda: fake)
+
+    token = _register(client, "streamuser2")
+    sid = client.post("/api/sessions", json={}, headers=_auth(token)).json()["id"]
+
+    with client.stream(
+        "POST",
+        f"/api/sessions/{sid}/messages/stream",
+        json={"content": "退货政策是什么"},
+        headers=_auth(token),
+    ) as resp:
+        assert resp.status_code == 200
+        body = resp.read().decode("utf-8")
+
+    assert body.count("event: delta") >= 2
+    assert "event: done" in body
+    assert '"intent": "rag_qa"' in body
+    assert '"sources"' in body
+
+    # 消息确实落库
+    hist = client.get(f"/api/sessions/{sid}/messages", headers=_auth(token)).json()
+    assert len(hist) == 2
+    assert hist[1]["intent"] == "rag_qa"

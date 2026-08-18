@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from queue import Queue
 from typing import Protocol
 
 import httpx
@@ -17,7 +18,7 @@ class LLM(Protocol):
 
 
 class DeepSeekLLM:
-    """DeepSeek Chat Completions 客户端:超时 + 指数退避重试。"""
+    """DeepSeek Chat Completions 客户端:超时 + 指数退避重试 + 流式。"""
 
     base_url = "https://api.deepseek.com/chat/completions"
 
@@ -67,6 +68,61 @@ class DeepSeekLLM:
         if not match:
             raise ValueError("LLM 未返回 JSON")
         return json.loads(match.group(0))
+
+    def stream_chat(self, prompt: str, on_chunk) -> str:
+        """stream=true:逐 token 回调,同时返回完整文本。"""
+        if not self.api_key:
+            raise RuntimeError("DEEPSEEK_API_KEY 未配置")
+        payload = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.3,
+            "stream": True,
+        }
+        parts: list[str] = []
+        with httpx.stream(
+            "POST",
+            self.base_url,
+            headers={"Authorization": f"Bearer {self.api_key}"},
+            json=payload,
+            timeout=self.timeout,
+        ) as resp:
+            resp.raise_for_status()
+            for line in resp.iter_lines():
+                if not line or not line.startswith("data:"):
+                    continue
+                data = line[len("data:") :].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                choices = chunk.get("choices") or []
+                if not choices:
+                    continue
+                delta = (choices[0].get("delta") or {}).get("content")
+                if delta:
+                    on_chunk(delta)
+                    parts.append(delta)
+        return "".join(parts)
+
+
+class StreamingLLM:
+    """流式包装器:chat() 逐 token 写入队列并返回完整文本;chat_json() 走非流式。
+
+    让 LangGraph 节点保持同步调用 chat(),同时 token 实时流出。
+    """
+
+    def __init__(self, inner: DeepSeekLLM, queue: Queue):
+        self.inner = inner
+        self.queue = queue
+
+    def chat(self, prompt: str) -> str:
+        return self.inner.stream_chat(prompt, self.queue.put)
+
+    def chat_json(self, prompt: str) -> dict:
+        return self.inner.chat_json(prompt)
 
 
 def get_llm() -> LLM | None:

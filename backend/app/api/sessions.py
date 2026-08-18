@@ -1,4 +1,7 @@
 import json
+import threading
+from datetime import timedelta
+from queue import Queue
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -11,9 +14,12 @@ from app.core.db import get_db
 from app.models import Conversation, Message, MessageRole, User, utcnow
 from app.schemas.evaluation import RatingRequest
 from app.schemas.session import MessageCreate, MessageOut, SessionCreate, SessionOut
+from app.services.agent.graph import run_agent
+from app.services.agent.llm import DeepSeekLLM, StreamingLLM, get_llm
 from app.services.sessions import (
     add_message_with_agent,
     get_owned_conversation_or_404,
+    get_recent_history,
 )
 from app.services.tickets import create_ticket_if_needed
 
@@ -110,27 +116,89 @@ def stream_message(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> StreamingResponse:
-    """SSE 流式回复:Agent 完整生成后分段下发(打字机效果)。"""
+    """SSE 真流式:LLM 逐 token 推送;后台线程跑 Agent,落库用独立 Session。"""
     conv = get_owned_conversation_or_404(db, session_id, user.id)
-    user_msg, assistant_msg = add_message_with_agent(db, conv, payload.content)
+    now = utcnow()
+    content = payload.content
+
+    user_msg = Message(
+        conversation_id=conv.id,
+        role=MessageRole.user,
+        content=content,
+        created_at=now,
+    )
+    db.add(user_msg)
+    if conv.title == "新会话":
+        conv.title = content[:30]
+    history = get_recent_history(db, conv.id)  # 未提交,不含刚加入的 user_msg
+    db.commit()
+    db.refresh(user_msg)
+
+    q: Queue = Queue()
+    box: dict = {}
+
+    def worker():
+        try:
+            llm = get_llm()
+            if isinstance(llm, DeepSeekLLM):
+                llm = StreamingLLM(llm, q)
+            box["state"] = run_agent(
+                conv.industry, content, history=history, llm=llm
+            )
+        except Exception as exc:  # noqa: BLE001
+            box["error"] = str(exc)
+        finally:
+            q.put(None)
+
+    threading.Thread(target=worker, daemon=True).start()
 
     def event_stream():
         yield "event: start\ndata: {}\n\n"
-        content = assistant_msg.content or ""
-        chunk_size = 12
-        for i in range(0, len(content), chunk_size):
-            piece = content[i : i + chunk_size]
-            yield f"event: delta\ndata: {json.dumps({'text': piece}, ensure_ascii=False)}\n\n"
+        parts: list[str] = []
+        while True:
+            item = q.get()
+            if item is None:
+                break
+            parts.append(item)
+            yield f"event: delta\ndata: {json.dumps({'text': item}, ensure_ascii=False)}\n\n"
+
+        state = box.get("state") or {}
+        reply = "".join(parts) or state.get("reply") or ""
+        if not reply:
+            reply = "抱歉,回复失败,请稍后再试。"
+        if not parts:
+            # 降级/无 token 时也发一个 delta,前端打字机仍可用
+            yield f"event: delta\ndata: {json.dumps({'text': reply}, ensure_ascii=False)}\n\n"
+
+        # 生成器与请求同线程,直接复用请求的 db 会话落库
+        assistant = Message(
+            conversation_id=conv.id,
+            role=MessageRole.assistant,
+            content=reply,
+            intent=state.get("intent"),
+            sources=state.get("sources"),
+            tool_calls=state.get("tool_calls"),
+            # 回复比用户消息晚 1 微秒,保证按时间排序时顺序确定
+            created_at=now + timedelta(microseconds=1),
+        )
+        db.add(assistant)
+        conv.updated_at = now
+        if state.get("needs_escalation"):
+            create_ticket_if_needed(
+                db, conv, category=state.get("intent"), summary=content
+            )
+        db.commit()
+        db.refresh(assistant)
         done_payload = {
-            "id": str(assistant_msg.id),
-            "role": assistant_msg.role.value,
-            "content": content,
-            "intent": assistant_msg.intent,
-            "sources": assistant_msg.sources,
-            "tool_calls": assistant_msg.tool_calls,
+            "id": str(assistant.id),
+            "role": assistant.role.value,
+            "content": reply,
+            "intent": assistant.intent,
+            "sources": assistant.sources,
+            "tool_calls": assistant.tool_calls,
             "rating": None,
             "resolved": None,
-            "created_at": assistant_msg.created_at.isoformat(),
+            "created_at": assistant.created_at.isoformat(),
         }
         yield f"event: done\ndata: {json.dumps(done_payload, ensure_ascii=False)}\n\n"
 

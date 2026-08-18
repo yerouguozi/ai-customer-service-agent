@@ -37,6 +37,11 @@ def _recent_history(db: Session, conversation_id: UUID, limit: int = 6) -> list[
     return [{"role": m.role.value, "content": m.content} for m in reversed(rows)]
 
 
+def get_recent_history(db: Session, conversation_id: UUID, limit: int = 6) -> list[dict]:
+    """公开入口:最近 N 条历史(流式端点用,保证线程只在请求线程读库)。"""
+    return _recent_history(db, conversation_id, limit)
+
+
 def add_message_with_agent(
     db: Session, conv: Conversation, content: str, llm=None
 ) -> tuple[Message, Message]:
