@@ -16,6 +16,13 @@ services:
       timeout: 3s
       retries: 10
 
+  redis:
+    image: redis:7-alpine
+    container_name: ai-cs-redis
+    profiles: ["redis"]
+    ports:
+      - "6379:6379"
+
   backend:
     build: ./backend
     container_name: ai-cs-backend
@@ -30,6 +37,7 @@ services:
       LLM_MODEL: deepseek-chat
       LLM_TIMEOUT: "60"
       LLM_MAX_RETRIES: "3"
+      REDIS_URL: ${REDIS_URL:-}
     depends_on:
       postgres:
         condition: service_healthy

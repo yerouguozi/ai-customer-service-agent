@@ -5,8 +5,10 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.models import Conversation, Message, MessageRole, utcnow
 from app.services.agent.graph import run_agent
+from app.services.cache import history_cache, history_key
 from app.services.tickets import create_ticket_if_needed
 
 
@@ -38,8 +40,19 @@ def _recent_history(db: Session, conversation_id: UUID, limit: int = 6) -> list[
 
 
 def get_recent_history(db: Session, conversation_id: UUID, limit: int = 6) -> list[dict]:
-    """公开入口:最近 N 条历史(流式端点用,保证线程只在请求线程读库)。"""
-    return _recent_history(db, conversation_id, limit)
+    """最近 N 条历史:缓存命中即返,未命中回源并回填;写后需调用 invalidate。"""
+    key = history_key(conversation_id)
+    cached = history_cache.get(key)
+    if cached is not None:
+        return cached
+    history = _recent_history(db, conversation_id, limit)
+    history_cache.set(key, history, ttl=get_settings().history_cache_ttl)
+    return history
+
+
+def invalidate_history_cache(conversation_id: UUID) -> None:
+    """新增消息后调用,防止读到旧历史(缓存写后失效)。"""
+    history_cache.delete(history_key(conversation_id))
 
 
 def add_message_with_agent(
@@ -79,6 +92,7 @@ def add_message_with_agent(
 
     conv.updated_at = now
     db.commit()
+    invalidate_history_cache(conv.id)
     db.refresh(user_msg)
     db.refresh(assistant_msg)
     return user_msg, assistant_msg

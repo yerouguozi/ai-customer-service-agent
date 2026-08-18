@@ -3,10 +3,10 @@ import os
 # 必须在导入 app 模块之前设置,让测试默认跑在 SQLite 内存库上
 os.environ.setdefault("DATABASE_URL", "sqlite+pysqlite:///:memory:")
 
-# 测试与开发者机器上的密钥无关:强制关闭外部 LLM/向量服务。
-# 需要 Key 的测试通过 monkeypatch 显式注入 FakeLLM / DeterministicEmbedder。
+# 测试与开发者机器上的密钥无关:强制关闭外部 LLM/向量/Redis
 os.environ["DEEPSEEK_API_KEY"] = ""
 os.environ["SILICONFLOW_API_KEY"] = ""
+os.environ["REDIS_URL"] = ""
 
 import pytest
 from sqlalchemy import create_engine
@@ -38,6 +38,9 @@ def db_session():
     finally:
         session.close()
         Base.metadata.drop_all(engine)
+        from app.services.cache import history_cache
+
+        history_cache.clear()
         engine.dispose()
 
 

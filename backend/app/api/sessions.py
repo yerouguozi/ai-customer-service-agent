@@ -20,6 +20,7 @@ from app.services.sessions import (
     add_message_with_agent,
     get_owned_conversation_or_404,
     get_recent_history,
+    invalidate_history_cache,
 )
 from app.services.tickets import create_ticket_if_needed
 
@@ -75,6 +76,7 @@ def delete_session(
     conv = get_owned_conversation_or_404(db, session_id, user.id)
     db.delete(conv)
     db.commit()
+    invalidate_history_cache(conv.id)
 
 
 @router.get("/{session_id}/messages", response_model=list[MessageOut])
@@ -116,7 +118,7 @@ def stream_message(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> StreamingResponse:
-    """SSE 真流式:LLM 逐 token 推送;后台线程跑 Agent,落库用独立 Session。"""
+    """SSE 真流式:LLM 逐 token 推送;后台线程跑 Agent,落库用请求线程 db。"""
     conv = get_owned_conversation_or_404(db, session_id, user.id)
     now = utcnow()
     content = payload.content
@@ -167,7 +169,6 @@ def stream_message(
         if not reply:
             reply = "抱歉,回复失败,请稍后再试。"
         if not parts:
-            # 降级/无 token 时也发一个 delta,前端打字机仍可用
             yield f"event: delta\ndata: {json.dumps({'text': reply}, ensure_ascii=False)}\n\n"
 
         # 生成器与请求同线程,直接复用请求的 db 会话落库
@@ -178,7 +179,6 @@ def stream_message(
             intent=state.get("intent"),
             sources=state.get("sources"),
             tool_calls=state.get("tool_calls"),
-            # 回复比用户消息晚 1 微秒,保证按时间排序时顺序确定
             created_at=now + timedelta(microseconds=1),
         )
         db.add(assistant)
@@ -188,6 +188,7 @@ def stream_message(
                 db, conv, category=state.get("intent"), summary=content
             )
         db.commit()
+        invalidate_history_cache(conv.id)
         db.refresh(assistant)
         done_payload = {
             "id": str(assistant.id),
