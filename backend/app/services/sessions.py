@@ -39,7 +39,7 @@ def _recent_history(db: Session, conversation_id: UUID, limit: int = 6) -> list[
 def add_message_with_agent(
     db: Session, conv: Conversation, content: str, llm=None
 ) -> tuple[Message, Message]:
-    """写入用户消息,跑 Agent 链路生成回复。Task 6 起替代占位回复。"""
+    """写入用户消息,跑 Agent 链路生成回复(intent / sources / tool_calls 一并落库)。"""
     now = utcnow()
     history = _recent_history(db, conv.id)
 
@@ -61,6 +61,7 @@ def add_message_with_agent(
         content=result.get("reply") or "抱歉,暂时无法回复,请稍后再试。",
         intent=result.get("intent"),
         sources=result.get("sources"),
+        tool_calls=result.get("tool_calls"),
         # 回复比用户消息晚 1 微秒,保证按时间排序时顺序确定
         created_at=now + timedelta(microseconds=1),
     )

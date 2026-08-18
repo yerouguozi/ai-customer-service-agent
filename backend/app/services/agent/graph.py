@@ -7,6 +7,7 @@ from langgraph.graph import END, START, StateGraph
 from app.rag.pipeline import get_pipeline
 from app.services.agent.llm import LLM, get_llm
 from app.services.industry.registry import get_industry
+from app.tools.registry import get_tool_registry
 
 
 class AgentState(TypedDict, total=False):
@@ -17,6 +18,7 @@ class AgentState(TypedDict, total=False):
     confidence: float
     reply: str
     sources: list[dict]
+    tool_calls: list[dict]
     needs_escalation: bool
     retries: int
     decision: str
@@ -63,6 +65,36 @@ def _build_rag_prompt(cfg, state: AgentState, sources: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _build_tool_plan_prompt(cfg, state: AgentState) -> str:
+    registry = get_tool_registry(cfg.key)
+    lines = [
+        "你是工具调用规划器。根据用户消息选择工具并填写参数。",
+        "",
+        "可用工具:",
+    ]
+    for name in registry.list():
+        spec = registry.get(name)
+        lines.append(f"- {spec.name}: {spec.description};参数: {spec.args_schema}")
+    lines.append("")
+    lines.append(f"用户消息: {state['user_message']}")
+    lines.append('只输出 JSON: {"tool": "...", "args": {...}}')
+    return "\n".join(lines)
+
+
+def _build_tool_answer_prompt(cfg, state: AgentState, tool_name: str, result: dict) -> str:
+    lines = [
+        f"你是{cfg.display_name}。下面是一次只读工具查询返回的真实数据,请据此回答用户,不要编造。",
+        f"工具: {tool_name}",
+        f"返回数据: {result}",
+        "",
+        "回答要求:简洁、礼貌;若返回数据包含 error 字段,礼貌说明需要补充什么信息;",
+        "引用状态值时使用返回数据中的原文。",
+        "",
+        f"用户消息: {state['user_message']}",
+    ]
+    return "\n".join(lines)
+
+
 def build_graph(industry: str, llm: LLM | None = None):
     cfg = get_industry(industry)
 
@@ -105,11 +137,38 @@ def build_graph(industry: str, llm: LLM | None = None):
             reply = ""
         return {"reply": reply, "sources": sources}
 
-    def tool_placeholder(state: AgentState) -> dict:
-        return {
-            "reply": "订单/数据查询功能正在接入中(Task 7),请稍后再试,或转人工处理。",
-            "needs_escalation": True,
-        }
+    def tool(state: AgentState) -> dict:
+        """工具节点:LLM 规划 → 执行 handler(事实来源)→ LLM 格式化回答。"""
+        if llm is None:
+            return {"reply": cfg.fallback, "tool_calls": []}
+        try:
+            plan = llm.chat_json(_build_tool_plan_prompt(cfg, state))
+            tool_name = str(plan.get("tool", ""))
+            args = plan.get("args") or {}
+        except Exception:
+            return {
+                "reply": "抱歉,暂时无法处理该查询,建议转人工客服。",
+                "tool_calls": [],
+                "needs_escalation": True,
+            }
+        registry = get_tool_registry(cfg.key)
+        spec = registry.get(tool_name)
+        if spec is None:
+            return {
+                "reply": "抱歉,该查询类型暂不支持,建议转人工客服。",
+                "tool_calls": [{"tool": tool_name, "error": "unknown_tool"}],
+                "needs_escalation": True,
+            }
+        try:
+            result = spec.handler(args)
+        except Exception:
+            result = {"error": "工具执行失败,请稍后再试。"}
+        tool_call = {"tool": spec.name, "args": args, "result": result}
+        try:
+            reply = llm.chat(_build_tool_answer_prompt(cfg, state, spec.name, result))
+        except Exception:
+            reply = ""
+        return {"reply": reply, "tool_calls": [tool_call]}
 
     def fallback(state: AgentState) -> dict:
         return {"reply": cfg.fallback}
@@ -120,12 +179,21 @@ def build_graph(industry: str, llm: LLM | None = None):
         return {"reply": reply, "needs_escalation": True}
 
     def review(state: AgentState) -> dict:
-        """确定性审查:回复非空、rag_qa 必须有引用、无占位标记。"""
+        """确定性审查:回复非空、rag_qa 必须有引用、tool_query 必须有工具调用且状态值入回答。"""
         reply = (state.get("reply") or "").strip()
-        sources = state.get("sources") or []
         bad = (not reply) or ("【" in reply)
-        if state.get("intent") == "rag_qa" and not sources:
+        intent = state.get("intent")
+        if intent == "rag_qa" and not (state.get("sources") or []):
             bad = True
+        if intent == "tool_query":
+            tool_calls = state.get("tool_calls") or []
+            if not tool_calls:
+                bad = True
+            else:
+                result = tool_calls[-1].get("result") or {}
+                status = result.get("status")
+                if status and status not in reply:
+                    bad = True
         if not bad:
             return {"decision": "pass"}
         retries = state.get("retries", 0) + 1
@@ -142,13 +210,18 @@ def build_graph(industry: str, llm: LLM | None = None):
         return state["intent"]
 
     def review_next(state: AgentState) -> str:
-        return state["decision"]
+        decision = state["decision"]
+        if decision == "escalate":
+            return "escalate"
+        if decision == "retry":
+            return "tool" if state.get("intent") == "tool_query" else "rag"
+        return "pass"
 
     builder = StateGraph(AgentState)
     builder.add_node("route", route)
     builder.add_node("greet", greet)
     builder.add_node("rag", rag)
-    builder.add_node("tool", tool_placeholder)
+    builder.add_node("tool", tool)
     builder.add_node("fallback", fallback)
     builder.add_node("escalate", escalate)
     builder.add_node("review", review)
@@ -173,7 +246,7 @@ def build_graph(industry: str, llm: LLM | None = None):
     builder.add_conditional_edges(
         "review",
         review_next,
-        {"pass": END, "retry": "rag", "escalate": "escalate"},
+        {"pass": END, "escalate": "escalate", "rag": "rag", "tool": "tool"},
     )
     return builder.compile()
 
@@ -184,7 +257,7 @@ def run_agent(
     history: list[dict] | None = None,
     llm: LLM | None = None,
 ) -> AgentState:
-    """跑一遍客服链路,返回最终状态(含 reply / sources / intent)。"""
+    """跑一遍客服链路,返回最终状态(含 reply / sources / tool_calls / intent)。"""
     llm = llm if llm is not None else get_llm()
     graph = build_graph(industry, llm)
     initial: AgentState = {

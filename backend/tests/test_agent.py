@@ -4,12 +4,19 @@ from app.services.industry.registry import get_industry
 
 
 class FakeLLM:
-    def __init__(self, route=None, replies=None):
+    """脚本化假 LLM:按顺序返回 chat_json / chat 结果,便于测多轮链路。"""
+
+    def __init__(self, route=None, replies=None, json_replies=None):
         self.route_result = route or {"intent": "rag_qa", "confidence": 0.9}
         self.replies = list(replies or [])
+        self.json_replies = list(json_replies or [])
         self.chat_calls = 0
+        self.chat_json_calls = 0
 
     def chat_json(self, prompt):
+        self.chat_json_calls += 1
+        if self.json_replies:
+            return self.json_replies.pop(0)
         return dict(self.route_result)
 
     def chat(self, prompt):
@@ -74,14 +81,55 @@ def test_fallback_without_llm():
     assert result["reply"] == get_industry("hr").fallback
 
 
-def test_tool_placeholder():
-    fake = FakeLLM(route={"intent": "tool_query", "confidence": 0.9})
+def test_tool_query_flow():
+    fake = FakeLLM(
+        json_replies=[
+            {"intent": "tool_query", "confidence": 0.9},
+            {"tool": "query_order", "args": {"order_id": "20260817001"}},
+        ],
+        replies=["您的订单 20260817001 已发货,顺丰速运,单号 SF1234567890。"],
+    )
     result = run_agent("ecommerce", "我的订单到哪了", llm=fake)
     assert result["intent"] == "tool_query"
-    assert "Task 7" in result["reply"]
+    assert result["tool_calls"]
+    assert result["tool_calls"][0]["tool"] == "query_order"
+    assert "已发货" in result["reply"]
 
 
-def test_api_message_with_fake_llm(client, monkeypatch):
+def test_tool_reviewer_retries():
+    fake = FakeLLM(
+        json_replies=[
+            {"intent": "tool_query", "confidence": 0.9},
+            {"tool": "query_order", "args": {"order_id": "20260817001"}},
+            {"tool": "query_order", "args": {"order_id": "20260817001"}},
+        ],
+        replies=["", "您的订单 20260817001 已发货。"],
+    )
+    result = run_agent("ecommerce", "订单呢", llm=fake)
+    assert fake.chat_calls == 2
+    assert result["retries"] == 1
+    assert "已发货" in result["reply"]
+
+
+def test_tool_unknown_tool_escalates():
+    fake = FakeLLM(
+        json_replies=[
+            {"intent": "tool_query", "confidence": 0.9},
+            {"tool": "query_magic", "args": {}},
+        ],
+    )
+    result = run_agent("ecommerce", "帮我查一下魔法", llm=fake)
+    assert result["needs_escalation"] is True
+    assert "暂不支持" in result["reply"]
+
+
+def test_tool_without_llm_falls_back():
+    result = run_agent("ecommerce", "我的订单到哪了", llm=None)
+    assert result["intent"] == "fallback"
+    assert result["reply"] == get_industry("ecommerce").fallback
+
+
+def test_api_rag_message_with_fake_llm(client, monkeypatch):
     from app.services.agent import graph as graph_mod
 
     fake = FakeLLM(route={"intent": "rag_qa", "confidence": 0.9})
@@ -106,3 +154,36 @@ def test_api_message_with_fake_llm(client, monkeypatch):
     assert msgs[1]["role"] == "assistant"
     assert msgs[1]["intent"] == "rag_qa"
     assert msgs[1]["sources"]
+
+
+def test_api_tool_message_with_fake_llm(client, monkeypatch):
+    from app.services.agent import graph as graph_mod
+
+    fake = FakeLLM(
+        json_replies=[
+            {"intent": "tool_query", "confidence": 0.9},
+            {"tool": "query_leave_balance", "args": {"employee_id": "E1001"}},
+        ],
+        replies=["您当前剩余年假 5 天,病假 3 天。"],
+    )
+    monkeypatch.setattr(graph_mod, "get_llm", lambda: fake)
+
+    resp = client.post(
+        "/api/auth/register", json={"username": "tooluser", "password": "secret123"}
+    )
+    token = resp.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    sid = client.post(
+        "/api/sessions", json={"industry": "hr"}, headers=headers
+    ).json()["id"]
+    msg = client.post(
+        f"/api/sessions/{sid}/messages",
+        json={"content": "我还有几天年假"},
+        headers=headers,
+    )
+    assert msg.status_code == 201
+    msgs = msg.json()
+    assert msgs[1]["intent"] == "tool_query"
+    assert msgs[1]["tool_calls"]
+    assert msgs[1]["tool_calls"][0]["tool"] == "query_leave_balance"
