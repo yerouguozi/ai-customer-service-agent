@@ -21,6 +21,13 @@ function intentLabel(intent: string | null): string | null {
   }
 }
 
+function formatTime(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
 export default function ChatPage() {
   const [sessions, setSessions] = useState<Conversation[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
@@ -278,11 +285,13 @@ function MessageRow({
   const isUser = msg.role === 'user'
   const streamed = msg.id.startsWith('temp-')
   const label = intentLabel(msg.intent)
+  const time = formatTime(msg.created_at)
   return (
     <div className={`msg-row ${isUser ? 'user' : 'assistant'}`}>
       <div className="bubble">
         {!isUser && label && <span className="badge">{label}</span>}
         <div className="msg-content">{msg.content || '…'}</div>
+        {time && <div className="msg-time">{time}</div>}
         {msg.sources && msg.sources.length > 0 && (
           <div className="sources">
             <button

@@ -373,6 +373,16 @@ select:focus {
   line-height: 1.7;
 }
 
+.msg-time {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+.msg-row.user .msg-time {
+  color: rgba(255, 255, 255, 0.75);
+}
+
 .sources {
   margin-top: 8px;
   border-top: 1px dashed var(--border);
