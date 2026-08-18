@@ -128,3 +128,34 @@ def test_requires_auth(client):
         client.get("/api/sessions/00000000-0000-0000-0000-000000000000").status_code
         == 401
     )
+
+
+def test_cors_preflight(client):
+    resp = client.options(
+        "/api/sessions",
+        headers={
+            "Origin": "http://localhost:5173",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.headers.get("access-control-allow-origin") == "http://localhost:5173"
+
+
+def test_stream_message_events(client):
+    token = _register(client, "streamuser")
+    sid = client.post("/api/sessions", json={}, headers=_auth(token)).json()["id"]
+
+    with client.stream(
+        "POST",
+        f"/api/sessions/{sid}/messages/stream",
+        json={"content": "你好"},
+        headers=_auth(token),
+    ) as resp:
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("text/event-stream")
+        body = resp.read().decode("utf-8")
+
+    assert "event: start" in body
+    assert "event: delta" in body
+    assert "event: done" in body

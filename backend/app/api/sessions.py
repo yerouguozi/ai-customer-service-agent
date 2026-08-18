@@ -1,6 +1,8 @@
+import json
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -99,6 +101,40 @@ def send_message(
         MessageOut.model_validate(user_msg),
         MessageOut.model_validate(assistant_msg),
     ]
+
+
+@router.post("/{session_id}/messages/stream")
+def stream_message(
+    session_id: UUID,
+    payload: MessageCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> StreamingResponse:
+    """SSE 流式回复:Agent 完整生成后分段下发(打字机效果)。"""
+    conv = get_owned_conversation_or_404(db, session_id, user.id)
+    user_msg, assistant_msg = add_message_with_agent(db, conv, payload.content)
+
+    def event_stream():
+        yield "event: start\ndata: {}\n\n"
+        content = assistant_msg.content or ""
+        chunk_size = 12
+        for i in range(0, len(content), chunk_size):
+            piece = content[i : i + chunk_size]
+            yield f"event: delta\ndata: {json.dumps({'text': piece}, ensure_ascii=False)}\n\n"
+        done_payload = {
+            "id": str(assistant_msg.id),
+            "role": assistant_msg.role.value,
+            "content": content,
+            "intent": assistant_msg.intent,
+            "sources": assistant_msg.sources,
+            "tool_calls": assistant_msg.tool_calls,
+            "rating": None,
+            "resolved": None,
+            "created_at": assistant_msg.created_at.isoformat(),
+        }
+        yield f"event: done\ndata: {json.dumps(done_payload, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
 @router.post("/{session_id}/escalate")
