@@ -33,9 +33,9 @@ def _agent_token(client, username: str) -> str:
     return resp.json()["access_token"]
 
 
-def _make_session(client, token: str, industry: str = "hr") -> str:
+def _make_session(client, token: str) -> str:
     resp = client.post(
-        "/api/sessions", json={"industry": industry}, headers=_auth(token)
+        "/api/sessions", json={"industry": "ecommerce"}, headers=_auth(token)
     )
     assert resp.status_code == 201
     return resp.json()["id"]
@@ -123,7 +123,6 @@ def test_invalid_transition_returns_409(client, db_session):
     ).json()["ticket_id"]
     atoken = _agent_token(client, "agent2")
 
-    # 未接单直接 resolve → 403(权限:只能操作自己接的工单)
     resp = client.post(
         f"/api/tickets/{ticket_id}/resolve",
         json={"note": "x"},
@@ -131,7 +130,6 @@ def test_invalid_transition_returns_409(client, db_session):
     )
     assert resp.status_code == 403
 
-    # 接单后 resolve → 200;再 resolve → 409(状态机拒绝重复解决)
     client.post(f"/api/tickets/{ticket_id}/claim", headers=_auth(atoken))
     ok = client.post(
         f"/api/tickets/{ticket_id}/resolve",
@@ -169,7 +167,6 @@ def test_agent_conversation_view(client, db_session):
     _create_agent(db_session, "agent5")
     token = _register_customer(client, "cust8")
     sid = _make_session(client, token)
-    # 发投诉消息 → 自动建单,会话 escalated
     client.post(
         f"/api/sessions/{sid}/messages",
         json={"content": "我要投诉发货太慢"},
@@ -186,10 +183,9 @@ def test_agent_conversation_view(client, db_session):
 
 
 def test_auto_escalate_on_complaint(client, db_session):
-    """关键词预检命中投诉 → Agent 自动建单(无需 LLM Key)。"""
     _create_agent(db_session, "agent6")
     token = _register_customer(client, "cust9")
-    sid = _make_session(client, token, industry="ecommerce")
+    sid = _make_session(client, token)
 
     resp = client.post(
         f"/api/sessions/{sid}/messages",

@@ -60,16 +60,15 @@ def test_offline_eval_metrics(tmp_path, db_session):
     dataset = tmp_path / "mini.jsonl"
     lines = [
         {"question": "你好", "intent": "greet", "keywords": [], "expect_escalation": False},
-        {"question": "年假怎么算", "intent": "rag_qa", "keywords": ["年假"], "expect_escalation": False},
+        {"question": "退货政策是什么", "intent": "rag_qa", "keywords": ["退货"], "expect_escalation": False},
         {"question": "我要投诉", "intent": "escalate", "keywords": [], "expect_escalation": True},
     ]
     dataset.write_text(
         "\n".join(json.dumps(x, ensure_ascii=False) for x in lines), encoding="utf-8"
     )
 
-    # 故意让 rag_qa 那题识别错(返回 fallback),其余正确
-    fake = FakeEvalLLM(intents={"你好": "greet"}, answer="年假:满一年有 5 天。")
-    run = run_offline_eval(db_session, "hr", llm=fake, dataset_path=str(dataset))
+    fake = FakeEvalLLM(intents={"你好": "greet"}, answer="退货:七天无理由。")
+    run = run_offline_eval(db_session, "ecommerce", llm=fake, dataset_path=str(dataset))
 
     assert run.dataset_size == 3
     assert run.intent_accuracy == round(2 / 3, 4)
@@ -104,7 +103,6 @@ def test_rating_endpoint(client):
     assert ok.json()["rating"] == 1
     assert ok.json()["resolved"] is True
 
-    # 不能给用户自己的消息评分
     user_msg_id = msgs[0]["id"]
     bad = client.post(
         f"/api/sessions/{sid}/messages/{user_msg_id}/rating",
@@ -136,7 +134,7 @@ def test_rating_requires_owner(client):
 
 def test_metrics_computation(db_session):
     admin = _make_admin(db_session)
-    conv = Conversation(user_id=admin.id, industry="hr")
+    conv = Conversation(user_id=admin.id, industry="ecommerce")
     db_session.add(conv)
     db_session.flush()
     db_session.add_all(
@@ -168,7 +166,7 @@ def test_metrics_computation(db_session):
     )
     db_session.commit()
 
-    data = compute_metrics(db_session, "hr")
+    data = compute_metrics(db_session, "ecommerce")
     assert data["rating_positive"] == 1
     assert data["rating_negative"] == 1
     assert data["rating_total"] == 2
@@ -185,12 +183,12 @@ def test_metrics_and_run_admin_only(client, db_session):
     _make_admin(db_session)
     token = _admin_token(client)
 
-    resp = client.get("/api/evaluation/metrics?industry=hr", headers=_auth(token))
+    resp = client.get("/api/evaluation/metrics?industry=ecommerce", headers=_auth(token))
     assert resp.status_code == 200
-    assert resp.json()["industry"] == "hr"
+    assert resp.json()["industry"] == "ecommerce"
 
     run = client.post(
-        "/api/evaluation/run", json={"industry": "hr"}, headers=_auth(token)
+        "/api/evaluation/run", json={"industry": "ecommerce"}, headers=_auth(token)
     )
     assert run.status_code == 200
     assert run.json()["dataset_size"] == 10
@@ -202,8 +200,13 @@ def test_evaluation_customer_forbidden(client):
     )
     token = resp.json()["access_token"]
     headers = _auth(token)
-    assert client.get("/api/evaluation/metrics?industry=hr", headers=headers).status_code == 403
     assert (
-        client.post("/api/evaluation/run", json={"industry": "hr"}, headers=headers).status_code
+        client.get("/api/evaluation/metrics?industry=ecommerce", headers=headers).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/evaluation/run", json={"industry": "ecommerce"}, headers=headers
+        ).status_code
         == 403
     )

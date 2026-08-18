@@ -25,13 +25,13 @@ def test_create_session_with_override(client):
     token = _register(client, "bob")
     resp = client.post(
         "/api/sessions",
-        json={"title": "售后咨询", "industry": "hr"},
+        json={"title": "售后咨询", "industry": "retail"},
         headers=_auth(token),
     )
     assert resp.status_code == 201
     body = resp.json()
     assert body["title"] == "售后咨询"
-    assert body["industry"] == "hr"
+    assert body["industry"] == "retail"
 
 
 def test_list_sessions_only_own(client):
@@ -68,7 +68,6 @@ def test_delete_own_session(client):
 
 
 def test_send_message_returns_user_and_fallback(client):
-    # 测试环境没有 DEEPSEEK_API_KEY → Agent 走兜底降级
     token = _register(client, "dave")
     sid = client.post("/api/sessions", json={}, headers=_auth(token)).json()["id"]
 

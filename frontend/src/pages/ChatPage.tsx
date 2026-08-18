@@ -1,11 +1,28 @@
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { api, streamMessage } from '../api'
-import type { Conversation, IndustryInfo, Message, Source } from '../types'
+import type { Conversation, Message, Source } from '../types'
+
+const INDUSTRY_LABEL = '电商客服'
+
+function intentLabel(intent: string | null): string | null {
+  switch (intent) {
+    case 'greet':
+      return '寒暄'
+    case 'rag_qa':
+      return '知识问答'
+    case 'tool_query':
+      return '工具查询'
+    case 'escalate':
+      return '转人工'
+    case 'fallback':
+      return '未识别'
+    default:
+      return null
+  }
+}
 
 export default function ChatPage() {
   const [sessions, setSessions] = useState<Conversation[]>([])
-  const [industries, setIndustries] = useState<IndustryInfo[]>([])
-  const [industry, setIndustry] = useState('ecommerce')
   const [activeId, setActiveId] = useState<string | null>(null)
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState('')
@@ -22,18 +39,15 @@ export default function ChatPage() {
   }, [])
 
   useEffect(() => {
-    api
-      .industries()
-      .then((list) => {
-        setIndustries(list)
-        if (list.length > 0) setIndustry(list[0].key)
-      })
-      .catch((e) => setError(e.message))
     refreshSessions()
   }, [refreshSessions])
 
   useEffect(() => {
-    if (!activeId) return
+    if (!activeId) {
+      setMessages([])
+      return
+    }
+    setMessages([]) // 立即清空旧会话消息,避免闪烁
     api
       .listMessages(activeId)
       .then(setMessages)
@@ -46,7 +60,7 @@ export default function ChatPage() {
 
   const createSession = async () => {
     try {
-      const conv = await api.createSession(industry)
+      const conv = await api.createSession('ecommerce')
       setSessions((prev) => [conv, ...prev])
       setActiveId(conv.id)
     } catch (e) {
@@ -168,13 +182,7 @@ export default function ChatPage() {
           </button>
         </div>
         <div className="industry-row">
-          <select value={industry} onChange={(e) => setIndustry(e.target.value)}>
-            {industries.map((i) => (
-              <option key={i.key} value={i.key}>
-                {i.display_name}
-              </option>
-            ))}
-          </select>
+          <span className="badge">电商客服</span>
         </div>
         {sessions.map((s) => (
           <div
@@ -205,6 +213,7 @@ export default function ChatPage() {
         ) : (
           <>
             <header className="chat-header">
+              <span className="badge">{INDUSTRY_LABEL}</span>
               <span className="chat-title">{active.title}</span>
               <span className={`badge ${active.status}`}>{active.status}</span>
               {!closed && (
@@ -268,9 +277,11 @@ function MessageRow({
 }) {
   const isUser = msg.role === 'user'
   const streamed = msg.id.startsWith('temp-')
+  const label = intentLabel(msg.intent)
   return (
     <div className={`msg-row ${isUser ? 'user' : 'assistant'}`}>
       <div className="bubble">
+        {!isUser && label && <span className="badge">{label}</span>}
         <div className="msg-content">{msg.content || '…'}</div>
         {msg.sources && msg.sources.length > 0 && (
           <div className="sources">

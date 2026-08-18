@@ -31,7 +31,6 @@ def test_get_llm_without_key_returns_none():
 
 
 def test_identity_question_gets_introduction():
-    """身份预检优先:即使 LLM 误判 escalate,也应自我介绍而不是转人工。"""
     fake = FakeLLM(route={"intent": "escalate", "confidence": 0.9})
     result = run_agent("ecommerce", "你是谁", llm=fake)
     assert result["intent"] == "greet"
@@ -39,7 +38,6 @@ def test_identity_question_gets_introduction():
 
 
 def test_are_you_human_not_escalate():
-    """'你是人工吗'不应命中转人工(关键词已收紧 + 身份预检优先)。"""
     fake = FakeLLM(route={"intent": "escalate", "confidence": 0.9})
     result = run_agent("ecommerce", "你是人工吗", llm=fake)
     assert result["intent"] == "greet"
@@ -47,7 +45,7 @@ def test_are_you_human_not_escalate():
 
 
 def test_keyword_precheck_escalates_without_llm():
-    result = run_agent("hr", "我要转人工!", llm=None)
+    result = run_agent("ecommerce", "我要转人工!", llm=None)
     assert result["intent"] == "escalate"
     assert result["needs_escalation"] is True
     assert "转接人工" in result["reply"]
@@ -55,29 +53,29 @@ def test_keyword_precheck_escalates_without_llm():
 
 def test_route_to_greet():
     fake = FakeLLM(route={"intent": "greet", "confidence": 0.9})
-    result = run_agent("hr", "你好", llm=fake)
+    result = run_agent("ecommerce", "你好", llm=fake)
     assert result["intent"] == "greet"
-    assert result["reply"] == get_industry("hr").greeting
+    assert result["reply"] == get_industry("ecommerce").greeting
 
 
 def test_rag_answer_with_sources():
     fake = FakeLLM(route={"intent": "rag_qa", "confidence": 0.9})
-    result = run_agent("hr", "年假怎么算", llm=fake)
+    result = run_agent("ecommerce", "退货政策是什么", llm=fake)
     assert result["intent"] == "rag_qa"
     assert result["sources"]
     assert result["reply"]
-    assert result["reply"] != get_industry("hr").fallback
+    assert result["reply"] != get_industry("ecommerce").fallback
 
 
 def test_reviewer_retries_then_passes():
     fake = FakeLLM(
         route={"intent": "rag_qa", "confidence": 0.9},
-        replies=["", "根据知识库,年假五天。[1]"],
+        replies=["", "根据知识库,七天无理由退货可退。[1]"],
     )
-    result = run_agent("hr", "年假几天", llm=fake)
+    result = run_agent("ecommerce", "退货怎么退", llm=fake)
     assert fake.chat_calls == 2
     assert result["retries"] == 1
-    assert "年假五天" in result["reply"]
+    assert "七天无理由" in result["reply"]
 
 
 def test_reviewer_escalates_after_two_failures():
@@ -85,16 +83,16 @@ def test_reviewer_escalates_after_two_failures():
         route={"intent": "rag_qa", "confidence": 0.9},
         replies=["", ""],
     )
-    result = run_agent("hr", "年假几天", llm=fake)
+    result = run_agent("ecommerce", "退货怎么退", llm=fake)
     assert result["retries"] >= 2
     assert result["needs_escalation"] is True
-    assert result["reply"] == get_industry("hr").fallback
+    assert result["reply"] == get_industry("ecommerce").fallback
 
 
 def test_fallback_without_llm():
-    result = run_agent("hr", "随便聊聊", llm=None)
+    result = run_agent("ecommerce", "随便聊聊", llm=None)
     assert result["intent"] == "fallback"
-    assert result["reply"] == get_industry("hr").fallback
+    assert result["reply"] == get_industry("ecommerce").fallback
 
 
 def test_tool_query_flow():
@@ -158,11 +156,11 @@ def test_api_rag_message_with_fake_llm(client, monkeypatch):
     headers = {"Authorization": f"Bearer {token}"}
 
     sid = client.post(
-        "/api/sessions", json={"industry": "hr"}, headers=headers
+        "/api/sessions", json={"industry": "ecommerce"}, headers=headers
     ).json()["id"]
     msg = client.post(
         f"/api/sessions/{sid}/messages",
-        json={"content": "年假几天"},
+        json={"content": "退货政策"},
         headers=headers,
     )
     assert msg.status_code == 201
@@ -178,9 +176,9 @@ def test_api_tool_message_with_fake_llm(client, monkeypatch):
     fake = FakeLLM(
         json_replies=[
             {"intent": "tool_query", "confidence": 0.9},
-            {"tool": "query_leave_balance", "args": {"employee_id": "E1001"}},
+            {"tool": "query_order", "args": {"order_id": "20260817001"}},
         ],
-        replies=["您当前剩余年假 5 天,病假 3 天。"],
+        replies=["您的订单 20260817001 已发货,顺丰速运。"],
     )
     monkeypatch.setattr(graph_mod, "get_llm", lambda: fake)
 
@@ -191,15 +189,15 @@ def test_api_tool_message_with_fake_llm(client, monkeypatch):
     headers = {"Authorization": f"Bearer {token}"}
 
     sid = client.post(
-        "/api/sessions", json={"industry": "hr"}, headers=headers
+        "/api/sessions", json={"industry": "ecommerce"}, headers=headers
     ).json()["id"]
     msg = client.post(
         f"/api/sessions/{sid}/messages",
-        json={"content": "我还有几天年假"},
+        json={"content": "我的订单到哪了"},
         headers=headers,
     )
     assert msg.status_code == 201
     msgs = msg.json()
     assert msgs[1]["intent"] == "tool_query"
     assert msgs[1]["tool_calls"]
-    assert msgs[1]["tool_calls"][0]["tool"] == "query_leave_balance"
+    assert msgs[1]["tool_calls"][0]["tool"] == "query_order"
