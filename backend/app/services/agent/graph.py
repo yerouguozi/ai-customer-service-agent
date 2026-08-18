@@ -9,7 +9,7 @@ from app.services.agent.llm import LLM, get_llm
 from app.services.industry.registry import get_industry
 from app.tools.registry import get_tool_registry
 
-# 身份类问题:直接自我介绍,优先级高于转人工关键词
+# 身份类问题:直接自我介绍,优先级最高
 IDENTITY_PATTERNS = (
     "你是谁",
     "你叫什么",
@@ -21,6 +21,20 @@ IDENTITY_PATTERNS = (
     "你是什么",
     "你做什么的",
     "你是干嘛的",
+)
+
+# 定义/解释类问题:确定性进入知识问答,避免 LLM 误判为 fallback
+DEFINITION_PATTERNS = (
+    "是什么",
+    "什么是",
+    "是什么意思",
+    "啥是",
+    "是啥",
+    "怎么算",
+    "怎么计算",
+    "如何计算",
+    "解释一下",
+    "解释下",
 )
 
 
@@ -117,7 +131,10 @@ def build_graph(industry: str, llm: LLM | None = None):
         # 1) 身份预检:直接自我介绍,优先于一切
         if any(p in text for p in IDENTITY_PATTERNS):
             return {"intent": "greet", "confidence": 1.0}
-        # 2) 确定性预检:命中转人工关键词,不花 LLM 调用
+        # 2) 定义/解释类预检:"利润是什么"这类问题直接进知识问答
+        if any(p in text for p in DEFINITION_PATTERNS):
+            return {"intent": "rag_qa", "confidence": 0.9}
+        # 3) 确定性预检:命中转人工关键词,不花 LLM 调用
         if any(kw in text for kw in cfg.escalation_keywords):
             return {"intent": "escalate", "confidence": 1.0}
         if llm is None:

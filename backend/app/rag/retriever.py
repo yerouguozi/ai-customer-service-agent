@@ -58,7 +58,9 @@ class MemoryRetriever:
         texts = [d["text"] for d in docs]
         if not texts:
             return
-        vectors = emb.embed_texts(texts)
+        # 标题增强:嵌入"标题 + 正文",避免"标题含关键词但正文不含"导致检索不到
+        embed_texts = [f"{d.get('title', '')}\n{d['text']}" for d in docs]
+        vectors = emb.embed_texts(embed_texts)
         for doc, vec in zip(docs, vectors):
             self._items.append(
                 {

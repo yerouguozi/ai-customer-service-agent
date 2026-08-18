@@ -57,6 +57,7 @@ def _admin_token(client) -> str:
 
 
 def test_offline_eval_metrics(tmp_path, db_session):
+    """定义类预检上线后,"退货政策是什么"确定性路由到 rag_qa,三题全对。"""
     dataset = tmp_path / "mini.jsonl"
     lines = [
         {"question": "你好", "intent": "greet", "keywords": [], "expect_escalation": False},
@@ -71,8 +72,8 @@ def test_offline_eval_metrics(tmp_path, db_session):
     run = run_offline_eval(db_session, "ecommerce", llm=fake, dataset_path=str(dataset))
 
     assert run.dataset_size == 3
-    assert run.intent_accuracy == round(2 / 3, 4)
-    assert run.resolution_rate == round(2 / 3, 4)
+    assert run.intent_accuracy == 1.0
+    assert run.resolution_rate == 1.0
     assert run.escalation_precision == 1.0
     assert run.escalation_recall == 1.0
 

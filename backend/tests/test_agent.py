@@ -23,7 +23,7 @@ class FakeLLM:
         self.chat_calls += 1
         if self.replies:
             return self.replies.pop(0)
-        return "根据知识库,连续工作满一年可享受带薪年假。[1]"
+        return "根据知识库,利润由收入减成本构成。[1]"
 
 
 def test_get_llm_without_key_returns_none():
@@ -42,6 +42,15 @@ def test_are_you_human_not_escalate():
     result = run_agent("ecommerce", "你是人工吗", llm=fake)
     assert result["intent"] == "greet"
     assert result["reply"] == get_industry("ecommerce").self_introduction
+
+
+def test_definition_question_routes_to_rag():
+    """定义类问题('利润是什么')确定性进知识问答,即使 LLM 误判 fallback。"""
+    fake = FakeLLM(route={"intent": "fallback", "confidence": 0.2})
+    result = run_agent("ecommerce", "利润是什么", llm=fake)
+    assert result["intent"] == "rag_qa"
+    assert result["sources"]
+    assert result["reply"]
 
 
 def test_keyword_precheck_escalates_without_llm():

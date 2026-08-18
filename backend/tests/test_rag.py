@@ -33,6 +33,19 @@ def test_memory_retriever_relevant_first():
     assert results[0].score > 0
 
 
+def test_title_enhanced_retrieval():
+    """标题含关键词但正文不含时,靠标题增强也能检索到(利润是什么的回归测试)。"""
+    docs = [
+        {"text": "毛利、净利、各项费用占比等。", "title": "商业-利润结构", "source": "商业-利润结构.md"},
+        {"text": "发票:订单完成后可申请电子发票。", "title": "客服-发票开具", "source": "客服-发票开具.md"},
+        {"text": "库存周转天数越低越好。", "title": "指标-库存周转天数", "source": "指标-库存周转天数.md"},
+    ]
+    retriever = MemoryRetriever(embedder=DeterministicEmbedder())
+    retriever.add_documents(docs)
+    results = retriever.retrieve("利润是什么", top_k=3)
+    assert results[0].title == "商业-利润结构"
+
+
 def test_noop_reranker_keeps_order():
     docs = [
         {"text": "A 内容", "title": "a", "source": "a.md"},
@@ -53,6 +66,17 @@ def test_pipeline_ecommerce_search():
     results = pipeline.search("退货", top_k=5)
     assert results
     assert any("退货" in r.title or "退货" in r.text for r in results[:3])
+
+
+def test_pipeline_finds_profit_docs():
+    """利润是什么:标题增强后应命中 商业-利润结构 等文档。"""
+    pipeline = RetrievalPipeline(
+        "ecommerce", embedder=DeterministicEmbedder(), reranker=NoopReranker()
+    )
+    pipeline.build()
+    results = pipeline.search("利润是什么", top_k=5)
+    assert results
+    assert any("利润" in r.title for r in results[:5])
 
 
 def test_rag_search_api(client):
