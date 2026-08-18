@@ -9,6 +9,20 @@ from app.services.agent.llm import LLM, get_llm
 from app.services.industry.registry import get_industry
 from app.tools.registry import get_tool_registry
 
+# 身份类问题:直接自我介绍,优先级高于转人工关键词
+IDENTITY_PATTERNS = (
+    "你是谁",
+    "你叫什么",
+    "你是机器人",
+    "你是人",
+    "你是人工",
+    "你是真人",
+    "是不是机器人",
+    "你是什么",
+    "你做什么的",
+    "你是干嘛的",
+)
+
 
 class AgentState(TypedDict, total=False):
     industry: str
@@ -100,7 +114,10 @@ def build_graph(industry: str, llm: LLM | None = None):
 
     def route(state: AgentState) -> dict:
         text = state["user_message"]
-        # 确定性预检:命中转人工关键词,不花 LLM 调用
+        # 1) 身份预检:直接自我介绍,优先于一切
+        if any(p in text for p in IDENTITY_PATTERNS):
+            return {"intent": "greet", "confidence": 1.0}
+        # 2) 确定性预检:命中转人工关键词,不花 LLM 调用
         if any(kw in text for kw in cfg.escalation_keywords):
             return {"intent": "escalate", "confidence": 1.0}
         if llm is None:
@@ -118,6 +135,8 @@ def build_graph(industry: str, llm: LLM | None = None):
         return {"intent": intent, "confidence": confidence}
 
     def greet(state: AgentState) -> dict:
+        if any(p in state["user_message"] for p in IDENTITY_PATTERNS):
+            return {"reply": cfg.self_introduction}
         return {"reply": cfg.greeting}
 
     def rag(state: AgentState) -> dict:

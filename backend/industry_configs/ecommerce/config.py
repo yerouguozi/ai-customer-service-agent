@@ -4,12 +4,13 @@ config = IndustryConfig(
     key="ecommerce",
     display_name="电商客服",
     greeting="您好,我是电商智能客服,可以帮您查询订单物流、解答售后退换问题。",
-    fallback="抱歉,这个问题我暂时无法准确回答。我已经为您记录,稍后转人工客服跟进。",
-    escalation_keywords=["转人工", "人工", "投诉", "举报", "差评", "骗子", "垃圾", "气死", "无语"],
+    fallback="抱歉,我暂时没太明白你的问题。你可以换个说法,或者直接回复'转人工'联系人工客服。",
+    self_introduction="我是电商智能客服助手,可以帮你查订单、查物流、解答售后退换货问题。需要人工服务时,直接说'转人工'即可。",
+    escalation_keywords=["转人工", "人工客服", "人工服务", "找人工", "接人工", "投诉", "举报", "差评", "骗子", "垃圾", "气死", "无语"],
     intents={
         "greet": IntentSpec(
-            description="打招呼、寒暄、开场白",
-            examples=["你好", "在吗", "hi", "您好"],
+            description="打招呼、寒暄、开场白、询问身份",
+            examples=["你好", "在吗", "hi", "您好", "你是谁"],
         ),
         "rag_qa": IntentSpec(
             description="咨询知识、政策、规则类问题",

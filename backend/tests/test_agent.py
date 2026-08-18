@@ -30,6 +30,22 @@ def test_get_llm_without_key_returns_none():
     assert get_llm() is None
 
 
+def test_identity_question_gets_introduction():
+    """身份预检优先:即使 LLM 误判 escalate,也应自我介绍而不是转人工。"""
+    fake = FakeLLM(route={"intent": "escalate", "confidence": 0.9})
+    result = run_agent("ecommerce", "你是谁", llm=fake)
+    assert result["intent"] == "greet"
+    assert result["reply"] == get_industry("ecommerce").self_introduction
+
+
+def test_are_you_human_not_escalate():
+    """'你是人工吗'不应命中转人工(关键词已收紧 + 身份预检优先)。"""
+    fake = FakeLLM(route={"intent": "escalate", "confidence": 0.9})
+    result = run_agent("ecommerce", "你是人工吗", llm=fake)
+    assert result["intent"] == "greet"
+    assert result["reply"] == get_industry("ecommerce").self_introduction
+
+
 def test_keyword_precheck_escalates_without_llm():
     result = run_agent("hr", "我要转人工!", llm=None)
     assert result["intent"] == "escalate"

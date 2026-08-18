@@ -17,6 +17,7 @@ class IndustryConfig:
     display_name: str
     greeting: str
     fallback: str
+    self_introduction: str = ""
     escalation_keywords: list[str] = field(default_factory=list)
     intents: dict[str, IntentSpec] = field(default_factory=dict)
     knowledge_dir: str | None = None  # 注册表自动填入
