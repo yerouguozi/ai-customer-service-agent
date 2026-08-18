@@ -25,9 +25,11 @@ def test_alembic_upgrade_head_creates_core_tables(tmp_path):
         inspector = inspect(engine)
         tables = set(inspector.get_table_names())
         assert {"users", "conversations", "messages", "tickets"} <= tables
-        # 0002 增量迁移应已生效
+        assert {"eval_runs", "eval_results"} <= tables
         ticket_cols = {c["name"] for c in inspector.get_columns("tickets")}
         assert "resolution_note" in ticket_cols
+        msg_cols = {c["name"] for c in inspector.get_columns("messages")}
+        assert "resolved" in msg_cols
     finally:
         get_settings.cache_clear()
         if old_url is None:

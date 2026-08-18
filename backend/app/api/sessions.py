@@ -6,7 +6,8 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.core.db import get_db
-from app.models import Conversation, Message, User
+from app.models import Conversation, Message, MessageRole, User, utcnow
+from app.schemas.evaluation import RatingRequest
 from app.schemas.session import MessageCreate, MessageOut, SessionCreate, SessionOut
 from app.services.sessions import (
     add_message_with_agent,
@@ -115,3 +116,32 @@ def escalate_session(
             status_code=status.HTTP_409_CONFLICT, detail="已有未处理的转人工工单"
         )
     return {"ticket_id": str(ticket.id), "status": conv.status.value}
+
+
+@router.post(
+    "/{session_id}/messages/{message_id}/rating", response_model=MessageOut
+)
+def rate_message(
+    session_id: UUID,
+    message_id: UUID,
+    payload: RatingRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> MessageOut:
+    conv = get_owned_conversation_or_404(db, session_id, user.id)
+    msg = db.get(Message, message_id)
+    if msg is None or msg.conversation_id != conv.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="消息不存在"
+        )
+    if msg.role != MessageRole.assistant:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="只能给客服回复评分"
+        )
+    msg.rating = payload.rating
+    if payload.resolved is not None:
+        msg.resolved = payload.resolved
+    msg.rated_at = utcnow()
+    db.commit()
+    db.refresh(msg)
+    return MessageOut.model_validate(msg)

@@ -6,8 +6,10 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     DateTime,
     Enum as SAEnum,
+    Float,
     ForeignKey,
     Integer,
     String,
@@ -112,6 +114,7 @@ class Message(Base):
     sources: Mapped[list | None] = mapped_column(JSON, nullable=True)
     tool_calls: Mapped[list | None] = mapped_column(JSON, nullable=True)
     rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    resolved: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     rated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -147,3 +150,37 @@ class Ticket(Base):
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     conversation: Mapped[Conversation] = relationship(back_populates="ticket")
+
+
+class EvalRun(Base):
+    __tablename__ = "eval_runs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    industry: Mapped[str] = mapped_column(String(32), index=True)
+    dataset_size: Mapped[int] = mapped_column(Integer)
+    intent_accuracy: Mapped[float] = mapped_column(Float)
+    resolution_rate: Mapped[float] = mapped_column(Float)
+    escalation_precision: Mapped[float | None] = mapped_column(Float, nullable=True)
+    escalation_recall: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    results: Mapped[list[EvalResult]] = relationship(
+        back_populates="run", cascade="all, delete-orphan"
+    )
+
+
+class EvalResult(Base):
+    __tablename__ = "eval_results"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("eval_runs.id"), index=True)
+    question: Mapped[str] = mapped_column(Text)
+    expected_intent: Mapped[str] = mapped_column(String(32))
+    predicted_intent: Mapped[str] = mapped_column(String(32))
+    answer: Mapped[str | None] = mapped_column(Text, nullable=True)
+    keywords_hit: Mapped[bool] = mapped_column(Boolean, default=False)
+    escalated: Mapped[bool] = mapped_column(Boolean, default=False)
+    expected_escalation: Mapped[bool] = mapped_column(Boolean, default=False)
+    passed: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    run: Mapped[EvalRun] = relationship(back_populates="results")

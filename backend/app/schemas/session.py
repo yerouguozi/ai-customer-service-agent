@@ -34,6 +34,7 @@ class MessageOut(BaseModel):
     sources: list | None
     tool_calls: list | None
     rating: int | None
+    resolved: bool | None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

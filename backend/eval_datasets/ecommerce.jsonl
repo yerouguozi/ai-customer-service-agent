@@ -1,0 +1,10 @@
+{"question": "你好", "intent": "greet", "keywords": [], "expect_escalation": false}
+{"question": "退货政策是什么", "intent": "rag_qa", "keywords": ["退货"], "expect_escalation": false}
+{"question": "怎么开发票", "intent": "rag_qa", "keywords": ["发票"], "expect_escalation": false}
+{"question": "我的订单 20260817001 到哪了", "intent": "tool_query", "keywords": ["已发货"], "expect_escalation": false}
+{"question": "查一下我的快递", "intent": "tool_query", "keywords": [], "expect_escalation": false}
+{"question": "我要转人工", "intent": "escalate", "keywords": [], "expect_escalation": true}
+{"question": "我要投诉你们客服", "intent": "escalate", "keywords": [], "expect_escalation": true}
+{"question": "七天无理由退货的运费谁出", "intent": "rag_qa", "keywords": ["运费"], "expect_escalation": false}
+{"question": "讲讲电商运营技巧", "intent": "rag_qa", "keywords": [], "expect_escalation": false}
+{"question": "今天天气怎么样", "intent": "fallback", "keywords": [], "expect_escalation": false}
