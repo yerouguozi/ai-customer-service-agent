@@ -16,5 +16,33 @@ services:
       timeout: 3s
       retries: 10
 
+  backend:
+    build: ./backend
+    container_name: ai-cs-backend
+    environment:
+      DATABASE_URL: postgresql+psycopg://agent:agent@postgres:5432/agent_db
+      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      SILICONFLOW_API_KEY: ${SILICONFLOW_API_KEY:-}
+      SILICONFLOW_BASE_URL: https://api.siliconflow.cn/v1
+      SILICONFLOW_EMBEDDING_MODEL: BAAI/bge-m3
+      SILICONFLOW_RERANK_MODEL: BAAI/bge-reranker-v2-m3
+      LLM_MODEL: deepseek-chat
+      LLM_TIMEOUT: "60"
+      LLM_MAX_RETRIES: "3"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+
+  frontend:
+    build: ./frontend
+    container_name: ai-cs-frontend
+    depends_on:
+      - backend
+    ports:
+      - "8080:80"
+
 volumes:
   pgdata:
