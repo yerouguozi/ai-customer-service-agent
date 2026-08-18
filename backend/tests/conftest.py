@@ -39,8 +39,10 @@ def db_session():
         session.close()
         Base.metadata.drop_all(engine)
         from app.services.cache import history_cache
+        from app.services.ratelimit import get_rate_limiter
 
         history_cache.clear()
+        get_rate_limiter().clear()
         engine.dispose()
 
 

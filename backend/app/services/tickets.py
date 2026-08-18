@@ -1,13 +1,16 @@
+from datetime import timedelta
 from uuid import UUID
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.models import (
     Conversation,
     ConversationStatus,
     Ticket,
+    TicketPriority,
     TicketStatus,
     User,
     utcnow,
@@ -49,6 +52,24 @@ def create_ticket_if_needed(
     db.commit()
     db.refresh(ticket)
     return ticket
+
+
+def flag_stale_tickets(db: Session, hours: int | None = None) -> int:
+    """把超时未处理的 open 工单升级为高优先级,返回处理数量。"""
+    settings = get_settings()
+    hours = hours or settings.stale_ticket_hours
+    cutoff = utcnow() - timedelta(hours=hours)
+    tickets = db.scalars(
+        select(Ticket).where(
+            Ticket.status == TicketStatus.open,
+            Ticket.created_at < cutoff,
+            Ticket.priority != TicketPriority.high,
+        )
+    ).all()
+    for ticket in tickets:
+        ticket.priority = TicketPriority.high
+    db.commit()
+    return len(tickets)
 
 
 def claim_ticket(db: Session, ticket: Ticket, agent: User) -> Ticket:

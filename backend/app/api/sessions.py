@@ -16,6 +16,7 @@ from app.schemas.evaluation import RatingRequest
 from app.schemas.session import MessageCreate, MessageOut, SessionCreate, SessionOut
 from app.services.agent.graph import run_agent
 from app.services.agent.llm import DeepSeekLLM, StreamingLLM, get_llm
+from app.services.ratelimit import get_rate_limiter
 from app.services.sessions import (
     add_message_with_agent,
     get_owned_conversation_or_404,
@@ -25,6 +26,17 @@ from app.services.sessions import (
 from app.services.tickets import create_ticket_if_needed
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
+
+
+def rate_limit_messages(user: User = Depends(get_current_user)) -> User:
+    """滑动窗口限流:按用户限制发消息频率,超限 429。"""
+    limiter = get_rate_limiter()
+    if not limiter.allow(f"msg:{user.id}"):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="消息发送太频繁,请稍后再试",
+        )
+    return user
 
 
 @router.post("", response_model=SessionOut, status_code=201)
@@ -101,6 +113,7 @@ def send_message(
     session_id: UUID,
     payload: MessageCreate,
     db: Session = Depends(get_db),
+    _: User = Depends(rate_limit_messages),
     user: User = Depends(get_current_user),
 ) -> list[MessageOut]:
     conv = get_owned_conversation_or_404(db, session_id, user.id)
@@ -116,6 +129,7 @@ def stream_message(
     session_id: UUID,
     payload: MessageCreate,
     db: Session = Depends(get_db),
+    _: User = Depends(rate_limit_messages),
     user: User = Depends(get_current_user),
 ) -> StreamingResponse:
     """SSE 真流式:LLM 逐 token 推送;后台线程跑 Agent,落库用请求线程 db。"""
@@ -171,7 +185,6 @@ def stream_message(
         if not parts:
             yield f"event: delta\ndata: {json.dumps({'text': reply}, ensure_ascii=False)}\n\n"
 
-        # 生成器与请求同线程,直接复用请求的 db 会话落库
         assistant = Message(
             conversation_id=conv.id,
             role=MessageRole.assistant,

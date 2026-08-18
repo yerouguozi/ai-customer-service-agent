@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -8,10 +10,32 @@ from app.api.rag import router as rag_router
 from app.api.sessions import router as sessions_router
 from app.api.tickets import router as tickets_router
 from app.core.config import get_settings
+from app.core.db import SessionLocal
+from app.services.tickets import flag_stale_tickets
 
 settings = get_settings()
 
-app = FastAPI(title=settings.app_name, version="1.0.0")
+
+def _run_stale_ticket_job() -> None:
+    with SessionLocal() as db:
+        flag_stale_tickets(db)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    scheduler = None
+    if settings.scheduler_enabled:
+        from apscheduler.schedulers.background import BackgroundScheduler
+
+        scheduler = BackgroundScheduler()
+        scheduler.add_job(_run_stale_ticket_job, "interval", hours=1)
+        scheduler.start()
+    yield
+    if scheduler is not None:
+        scheduler.shutdown(wait=False)
+
+
+app = FastAPI(title=settings.app_name, version="1.3.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

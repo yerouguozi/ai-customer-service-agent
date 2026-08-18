@@ -23,6 +23,13 @@ class Settings(BaseSettings):
     # 会话记忆缓存(空 → 内存缓存)
     redis_url: str = ""
     history_cache_ttl: int = 300
+    # 消息限流(滑动窗口)
+    rate_limit_max: int = 10
+    rate_limit_window_seconds: int = 60
+    # 工单超时升级
+    stale_ticket_hours: int = 24
+    # 是否启动后台定时任务(APScheduler)
+    scheduler_enabled: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
