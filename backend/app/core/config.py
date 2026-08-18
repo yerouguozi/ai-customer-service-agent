@@ -9,6 +9,11 @@ class Settings(BaseSettings):
     jwt_secret: str = "dev-secret-change-me"
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60 * 24
+    retriever: str = "memory"
+    siliconflow_api_key: str = ""
+    siliconflow_base_url: str = "https://api.siliconflow.cn/v1"
+    siliconflow_embedding_model: str = "BAAI/bge-m3"
+    siliconflow_rerank_model: str = "BAAI/bge-reranker-v2-m3"
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
