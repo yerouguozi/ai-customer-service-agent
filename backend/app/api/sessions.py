@@ -1,0 +1,99 @@
+from uuid import UUID
+
+from fastapi import APIRouter, Depends
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user
+from app.core.db import get_db
+from app.models import Conversation, Message, User
+from app.schemas.session import MessageCreate, MessageOut, SessionCreate, SessionOut
+from app.services.sessions import (
+    add_message_with_stub_reply,
+    get_owned_conversation_or_404,
+)
+
+router = APIRouter(prefix="/api/sessions", tags=["sessions"])
+
+
+@router.post("", response_model=SessionOut, status_code=201)
+def create_session(
+    payload: SessionCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> SessionOut:
+    conv = Conversation(
+        user_id=user.id,
+        title=payload.title or "新会话",
+        industry=payload.industry,
+    )
+    db.add(conv)
+    db.commit()
+    db.refresh(conv)
+    return SessionOut.model_validate(conv)
+
+
+@router.get("", response_model=list[SessionOut])
+def list_sessions(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> list[SessionOut]:
+    convs = db.scalars(
+        select(Conversation)
+        .where(Conversation.user_id == user.id)
+        .order_by(Conversation.updated_at.desc())
+    ).all()
+    return [SessionOut.model_validate(c) for c in convs]
+
+
+@router.get("/{session_id}", response_model=SessionOut)
+def get_session(
+    session_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> SessionOut:
+    conv = get_owned_conversation_or_404(db, session_id, user.id)
+    return SessionOut.model_validate(conv)
+
+
+@router.delete("/{session_id}", status_code=204)
+def delete_session(
+    session_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> None:
+    conv = get_owned_conversation_or_404(db, session_id, user.id)
+    db.delete(conv)
+    db.commit()
+
+
+@router.get("/{session_id}/messages", response_model=list[MessageOut])
+def list_messages(
+    session_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> list[MessageOut]:
+    conv = get_owned_conversation_or_404(db, session_id, user.id)
+    msgs = db.scalars(
+        select(Message)
+        .where(Message.conversation_id == conv.id)
+        .order_by(Message.created_at, Message.id)
+    ).all()
+    return [MessageOut.model_validate(m) for m in msgs]
+
+
+@router.post(
+    "/{session_id}/messages", response_model=list[MessageOut], status_code=201
+)
+def send_message(
+    session_id: UUID,
+    payload: MessageCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> list[MessageOut]:
+    conv = get_owned_conversation_or_404(db, session_id, user.id)
+    user_msg, assistant_msg = add_message_with_stub_reply(db, conv, payload.content)
+    return [
+        MessageOut.model_validate(user_msg),
+        MessageOut.model_validate(assistant_msg),
+    ]
