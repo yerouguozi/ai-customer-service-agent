@@ -1,16 +1,18 @@
 from fastapi import FastAPI
 
 from app.api.auth import auth_router, users_router
+from app.api.industries import router as industries_router
 from app.api.sessions import router as sessions_router
 from app.core.config import get_settings
 
 settings = get_settings()
 
-app = FastAPI(title=settings.app_name, version="0.3.0")
+app = FastAPI(title=settings.app_name, version="0.4.0")
 
 app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(sessions_router)
+app.include_router(industries_router)
 
 
 @app.get("/api/health")
