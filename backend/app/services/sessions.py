@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Conversation, Message, MessageRole, utcnow
 from app.services.agent.graph import run_agent
+from app.services.tickets import create_ticket_if_needed
 
 
 def get_owned_conversation_or_404(
@@ -39,7 +40,7 @@ def _recent_history(db: Session, conversation_id: UUID, limit: int = 6) -> list[
 def add_message_with_agent(
     db: Session, conv: Conversation, content: str, llm=None
 ) -> tuple[Message, Message]:
-    """写入用户消息,跑 Agent 链路生成回复(intent / sources / tool_calls 一并落库)。"""
+    """写入用户消息,跑 Agent 链路生成回复;判定需转人工时自动建单。"""
     now = utcnow()
     history = _recent_history(db, conv.id)
 
@@ -55,6 +56,10 @@ def add_message_with_agent(
         conv.title = content[:30]
 
     result = run_agent(conv.industry, content, history=history, llm=llm)
+    if result.get("needs_escalation"):
+        create_ticket_if_needed(
+            db, conv, category=result.get("intent"), summary=content
+        )
     assistant_msg = Message(
         conversation_id=conv.id,
         role=MessageRole.assistant,

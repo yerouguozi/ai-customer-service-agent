@@ -22,8 +22,12 @@ def test_alembic_upgrade_head_creates_core_tables(tmp_path):
         from sqlalchemy import create_engine, inspect
 
         engine = create_engine(os.environ["DATABASE_URL"])
-        tables = set(inspect(engine).get_table_names())
+        inspector = inspect(engine)
+        tables = set(inspector.get_table_names())
         assert {"users", "conversations", "messages", "tickets"} <= tables
+        # 0002 增量迁移应已生效
+        ticket_cols = {c["name"] for c in inspector.get_columns("tickets")}
+        assert "resolution_note" in ticket_cols
     finally:
         get_settings.cache_clear()
         if old_url is None:

@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -12,6 +12,7 @@ from app.services.sessions import (
     add_message_with_agent,
     get_owned_conversation_or_404,
 )
+from app.services.tickets import create_ticket_if_needed
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
@@ -97,3 +98,20 @@ def send_message(
         MessageOut.model_validate(user_msg),
         MessageOut.model_validate(assistant_msg),
     ]
+
+
+@router.post("/{session_id}/escalate")
+def escalate_session(
+    session_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    conv = get_owned_conversation_or_404(db, session_id, user.id)
+    ticket = create_ticket_if_needed(
+        db, conv, category="manual", summary="用户手动转人工"
+    )
+    if ticket is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="已有未处理的转人工工单"
+        )
+    return {"ticket_id": str(ticket.id), "status": conv.status.value}
