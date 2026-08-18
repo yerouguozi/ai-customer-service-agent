@@ -8,3 +8,9 @@
 {"question": "七天无理由退货的运费谁出", "intent": "rag_qa", "keywords": ["运费"], "expect_escalation": false}
 {"question": "讲讲电商运营技巧", "intent": "rag_qa", "keywords": [], "expect_escalation": false}
 {"question": "今天天气怎么样", "intent": "fallback", "keywords": [], "expect_escalation": false}
+{"question": "退货运费谁出", "intent": "rag_qa", "keywords": ["运费"], "expect_escalation": false}
+{"question": "怎么申请退款", "intent": "rag_qa", "keywords": ["退款"], "expect_escalation": false}
+{"question": "发票抬头怎么改", "intent": "rag_qa", "keywords": ["发票"], "expect_escalation": false}
+{"question": "会员有什么权益", "intent": "rag_qa", "keywords": ["会员"], "expect_escalation": false}
+{"question": "物流卡了三天没动", "intent": "rag_qa", "keywords": ["物流"], "expect_escalation": false}
+{"question": "投诉在哪里提交", "intent": "rag_qa", "keywords": ["投诉"], "expect_escalation": false}

@@ -28,7 +28,13 @@ def test_knowledge_dir_exist_with_docs():
     cfg = get_registry()["ecommerce"]
     assert cfg.knowledge_dir
     docs = list(Path(cfg.knowledge_dir).glob("*.md"))
-    assert len(docs) >= 170
+    assert len(docs) >= 180
+
+
+def test_customer_service_docs_count():
+    cfg = get_registry()["ecommerce"]
+    customer_docs = list(Path(cfg.knowledge_dir).glob("客服-*.md"))
+    assert len(customer_docs) >= 26
 
 
 def test_docs_have_title_header():

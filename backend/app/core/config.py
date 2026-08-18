@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     llm_model: str = "deepseek-chat"
     llm_timeout: int = 60
     llm_max_retries: int = 3
+    # 客服文档(客服- 前缀)检索加权,设 1.0 关闭
+    rag_customer_doc_boost: float = 1.15
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

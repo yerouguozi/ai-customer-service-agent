@@ -57,7 +57,6 @@ def _admin_token(client) -> str:
 
 
 def test_offline_eval_metrics(tmp_path, db_session):
-    """定义类预检上线后,"退货政策是什么"确定性路由到 rag_qa,三题全对。"""
     dataset = tmp_path / "mini.jsonl"
     lines = [
         {"question": "你好", "intent": "greet", "keywords": [], "expect_escalation": False},
@@ -192,7 +191,7 @@ def test_metrics_and_run_admin_only(client, db_session):
         "/api/evaluation/run", json={"industry": "ecommerce"}, headers=_auth(token)
     )
     assert run.status_code == 200
-    assert run.json()["dataset_size"] == 10
+    assert run.json()["dataset_size"] == 16
 
 
 def test_evaluation_customer_forbidden(client):

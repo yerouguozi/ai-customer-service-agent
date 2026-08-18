@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from app.core.config import get_settings
 from app.rag.chunking import chunk_by_headings
 from app.rag.embedder import Embedder
 
@@ -75,9 +76,14 @@ class MemoryRetriever:
         if not self._items:
             return []
         query_vec = self.embedder.embed_texts([query])[0]
+        boost = get_settings().rag_customer_doc_boost
         scored: list[tuple[float, dict]] = []
         for item in self._items:
-            scored.append((_cosine(query_vec, item["vector"]), item))
+            score = _cosine(query_vec, item["vector"])
+            # 业务加权:客服- 前缀文档(顾客向内容)相似度放大
+            if item["source"].startswith("客服-"):
+                score *= boost
+            scored.append((score, item))
         scored.sort(key=lambda pair: pair[0], reverse=True)
         return [
             RetrievalResult(

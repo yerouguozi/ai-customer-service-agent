@@ -34,7 +34,6 @@ def test_memory_retriever_relevant_first():
 
 
 def test_title_enhanced_retrieval():
-    """标题含关键词但正文不含时,靠标题增强也能检索到(利润是什么的回归测试)。"""
     docs = [
         {"text": "毛利、净利、各项费用占比等。", "title": "商业-利润结构", "source": "商业-利润结构.md"},
         {"text": "发票:订单完成后可申请电子发票。", "title": "客服-发票开具", "source": "客服-发票开具.md"},
@@ -44,6 +43,41 @@ def test_title_enhanced_retrieval():
     retriever.add_documents(docs)
     results = retriever.retrieve("利润是什么", top_k=3)
     assert results[0].title == "商业-利润结构"
+
+
+def test_customer_doc_boost_enabled():
+    """默认 boost=1.15:同内容下 客服- 文档应排第一。"""
+    text = "退货运费由买家承担,质量问题由商家承担。"
+    title = "退换货运费说明"
+    docs = [
+        {"text": text, "title": title, "source": "运营-退货管理.md"},
+        {"text": text, "title": title, "source": "客服-FAQ-退换货.md"},
+    ]
+    retriever = MemoryRetriever(embedder=DeterministicEmbedder())
+    retriever.add_documents(docs)
+    results = retriever.retrieve("退货运费谁出", top_k=2)
+    assert results[0].source == "客服-FAQ-退换货.md"
+    assert results[0].score > results[1].score
+
+
+def test_customer_doc_boost_disabled(monkeypatch):
+    """boost=1.0 时恢复纯语义排序(同分稳定排序,先加入的在前)。"""
+    from app.core.config import Settings
+    from app.rag import retriever as retriever_mod
+
+    no_boost = Settings(_env_file=None, rag_customer_doc_boost=1.0)
+    monkeypatch.setattr(retriever_mod, "get_settings", lambda: no_boost)
+
+    text = "退货运费由买家承担,质量问题由商家承担。"
+    title = "退换货运费说明"
+    docs = [
+        {"text": text, "title": title, "source": "运营-退货管理.md"},
+        {"text": text, "title": title, "source": "客服-FAQ-退换货.md"},
+    ]
+    retriever = MemoryRetriever(embedder=DeterministicEmbedder())
+    retriever.add_documents(docs)
+    results = retriever.retrieve("退货运费谁出", top_k=2)
+    assert results[0].source == "运营-退货管理.md"
 
 
 def test_noop_reranker_keeps_order():
@@ -69,7 +103,6 @@ def test_pipeline_ecommerce_search():
 
 
 def test_pipeline_finds_profit_docs():
-    """利润是什么:标题增强后应命中 商业-利润结构 等文档。"""
     pipeline = RetrievalPipeline(
         "ecommerce", embedder=DeterministicEmbedder(), reranker=NoopReranker()
     )
@@ -77,6 +110,16 @@ def test_pipeline_finds_profit_docs():
     results = pipeline.search("利润是什么", top_k=5)
     assert results
     assert any("利润" in r.title for r in results[:5])
+
+
+def test_pipeline_customer_question_hits_customer_doc():
+    """顾客问题(退货运费谁出)在加权后应命中 客服- 文档。"""
+    pipeline = RetrievalPipeline(
+        "ecommerce", embedder=DeterministicEmbedder(), reranker=NoopReranker()
+    )
+    pipeline.build()
+    results = pipeline.search("退货运费谁出", top_k=5)
+    assert any(r.source.startswith("客服-") for r in results[:3])
 
 
 def test_rag_search_api(client):
