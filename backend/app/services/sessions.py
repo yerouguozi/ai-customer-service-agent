@@ -6,11 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import Conversation, Message, MessageRole, utcnow
-
-STUB_ASSISTANT_REPLY = (
-    "【占位回复】AI 客服链路将在 Task 6 接入。当前已收到你的消息,"
-    "稍后会有真正的智能回复。"
-)
+from app.services.agent.graph import run_agent
 
 
 def get_owned_conversation_or_404(
@@ -30,11 +26,23 @@ def get_owned_conversation_or_404(
     return conv
 
 
-def add_message_with_stub_reply(
-    db: Session, conv: Conversation, content: str
+def _recent_history(db: Session, conversation_id: UUID, limit: int = 6) -> list[dict]:
+    rows = db.scalars(
+        select(Message)
+        .where(Message.conversation_id == conversation_id)
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(limit)
+    ).all()
+    return [{"role": m.role.value, "content": m.content} for m in reversed(rows)]
+
+
+def add_message_with_agent(
+    db: Session, conv: Conversation, content: str, llm=None
 ) -> tuple[Message, Message]:
-    """写入用户消息 + 占位回复。Task 6 将把占位回复替换为真实 Agent 管线。"""
+    """写入用户消息,跑 Agent 链路生成回复。Task 6 起替代占位回复。"""
     now = utcnow()
+    history = _recent_history(db, conv.id)
+
     user_msg = Message(
         conversation_id=conv.id,
         role=MessageRole.user,
@@ -46,10 +54,13 @@ def add_message_with_stub_reply(
     if conv.title == "新会话":
         conv.title = content[:30]
 
+    result = run_agent(conv.industry, content, history=history, llm=llm)
     assistant_msg = Message(
         conversation_id=conv.id,
         role=MessageRole.assistant,
-        content=STUB_ASSISTANT_REPLY,
+        content=result.get("reply") or "抱歉,暂时无法回复,请稍后再试。",
+        intent=result.get("intent"),
+        sources=result.get("sources"),
         # 回复比用户消息晚 1 微秒,保证按时间排序时顺序确定
         created_at=now + timedelta(microseconds=1),
     )

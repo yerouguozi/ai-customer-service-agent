@@ -9,7 +9,7 @@ from app.core.db import get_db
 from app.models import Conversation, Message, User
 from app.schemas.session import MessageCreate, MessageOut, SessionCreate, SessionOut
 from app.services.sessions import (
-    add_message_with_stub_reply,
+    add_message_with_agent,
     get_owned_conversation_or_404,
 )
 
@@ -92,7 +92,7 @@ def send_message(
     user: User = Depends(get_current_user),
 ) -> list[MessageOut]:
     conv = get_owned_conversation_or_404(db, session_id, user.id)
-    user_msg, assistant_msg = add_message_with_stub_reply(db, conv, payload.content)
+    user_msg, assistant_msg = add_message_with_agent(db, conv, payload.content)
     return [
         MessageOut.model_validate(user_msg),
         MessageOut.model_validate(assistant_msg),

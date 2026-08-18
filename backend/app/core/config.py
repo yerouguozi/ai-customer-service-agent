@@ -14,6 +14,10 @@ class Settings(BaseSettings):
     siliconflow_base_url: str = "https://api.siliconflow.cn/v1"
     siliconflow_embedding_model: str = "BAAI/bge-m3"
     siliconflow_rerank_model: str = "BAAI/bge-reranker-v2-m3"
+    deepseek_api_key: str = ""
+    llm_model: str = "deepseek-chat"
+    llm_timeout: int = 60
+    llm_max_retries: int = 3
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

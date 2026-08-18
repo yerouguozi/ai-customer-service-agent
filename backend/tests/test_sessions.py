@@ -67,7 +67,8 @@ def test_delete_own_session(client):
     assert client.get(f"/api/sessions/{sid}", headers=_auth(token)).status_code == 404
 
 
-def test_send_message_returns_user_and_stub(client):
+def test_send_message_returns_user_and_fallback(client):
+    # 测试环境没有 DEEPSEEK_API_KEY → Agent 走兜底降级
     token = _register(client, "dave")
     sid = client.post("/api/sessions", json={}, headers=_auth(token)).json()["id"]
 
@@ -82,7 +83,8 @@ def test_send_message_returns_user_and_stub(client):
     assert msgs[0]["role"] == "user"
     assert msgs[0]["content"] == "你好,订单还没到"
     assert msgs[1]["role"] == "assistant"
-    assert "占位回复" in msgs[1]["content"]
+    assert msgs[1]["intent"] == "fallback"
+    assert msgs[1]["content"]
 
 
 def test_title_from_first_message(client):
