@@ -4,13 +4,29 @@
 
 ## 特性
 
-- **多 Agent 客服链路**:意图路由(身份/定义/关键词预检 + LLM 分类)→ RAG 问答 / 工具查询 → 确定性审查(防幻觉,重试 ≤2 → 转人工);
-- **RAG 防幻觉**:标题分块 + 标题增强检索 + 重排(SiliconFlow,可降级),回答必须带引用来源;
-- **工具系统**:只读工具注册表(订单查询),按行业可插拔,接真实业务只换 handler;
-- **工单闭环**:自动/手动转人工 → 工单状态机(open → in_progress → resolved → closed)→ 客服工作台;
-- **评测**:离线评测(意图准确率 / 解决率 / 转人工精确率召回率)+ 在线评分 + 指标面板;
-- **优雅降级**:无 LLM Key、无向量 Key、Redis 不可用时功能照常;
-- **前端**:登录 / 聊天(SSE 流式打字机、来源折叠、评分、转人工)/ 工作台 / 评测面板。
+**对话与推理**
+
+- **多 Agent 客服链路**:意图路由(身份/定义/关键词三层预检 + LLM 分类)→ RAG 问答 / 工具查询 → 确定性审查(防幻觉,重试 ≤2 → 转人工);
+- **多轮交互**:工具缺参主动反问、补齐后自动重试;写操作(申请退款)确认后执行,拒绝即取消;
+- **工单闭环**:自动/手动转人工 → 工单状态机(open → in_progress → resolved → closed)→ 客服工作台;超时工单自动升级。
+
+**检索与知识**
+
+- **RAG 防幻觉**:标题分块 + 标题增强检索 + 客服文档加权 + **BM25 混合召回(RRF)** + 重排(可降级),回答必须带引用来源;
+- **指标回归**:Recall@k / MRR / NDCG 分阶段评测,优化有据可依。
+
+**评测**
+
+- 离线评测:意图准确率 / 解决率 / 转人工精确率召回率;
+- 在线评测:👍/👎 + 已解决 + 工单指标;
+- **LLM judge**:回答质量多维评分(准确/完整/礼貌/引用),与人工标注校准一致率。
+
+**工程化**
+
+- **SSE token 级流式**(真·打字机);Redis 会话缓存(异常静默降级);滑动窗口消息限流;
+- **Docker 一键部署**(postgres + backend + frontend,启动自动迁移,SSE 关缓冲);
+- **GitHub Actions CI**:SQLite 回归 + PostgreSQL 全量测试 + 前端构建;
+- **优雅降级**:无 LLM Key、无向量 Key、无 Redis、无 PG 时功能照常。
 
 ## 架构
 
@@ -26,7 +42,7 @@ graph TD
     TOOL --> REVIEW
     REVIEW -->|重试耗尽| ESC
     ESC --> TICKET[工单状态机]
-    API --> EVAL[评测服务]
+    API --> EVAL[评测/judge]
     RAG --> KB[(知识库)]
     API --> DB[(PostgreSQL)]
 ```
@@ -38,21 +54,18 @@ graph TD
 | 层 | 技术 |
 | --- | --- |
 | 后端 | FastAPI · SQLAlchemy · Alembic · LangGraph |
-| LLM | DeepSeek(超时 + 指数退避) |
-| RAG | 标题分块 · bge-m3 向量 · 重排(可降级) |
-| 存储 | PostgreSQL(SQLite 可降级)· Redis(可选) |
+| LLM | DeepSeek(超时 + 指数退避 + 流式) |
+| 检索 | bge-m3 向量 · BM25(jieba)· RRF 混合 · 重排 |
+| 存储 | PostgreSQL(SQLite 降级)· Redis(可选) |
 | 前端 | React · TypeScript · Vite · Nginx |
-| 测试 | pytest(100+) |
+| 测试/CI | pytest(100+)· GitHub Actions |
 
 ## 快速开始
 
 ### 方式一:Docker 一键部署
 
 ```powershell
-# 根目录建 .env(可选,填业务密钥)
-Copy-Item .env.example .env
-# 编辑 .env 填入 DEEPSEEK_API_KEY 等
-
+Copy-Item .env.example .env   # 填 DEEPSEEK_API_KEY 等
 docker compose up -d --build
 ```
 
@@ -61,22 +74,20 @@ docker compose up -d --build
 ### 方式二:本地开发
 
 ```powershell
-# 后端
 cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-Copy-Item .env.example .env   # 改 DATABASE_URL / 填 Key
+Copy-Item .env.example .env
 python -m alembic upgrade head
 python -m uvicorn app.main:app --reload
 
-# 前端(另开终端)
 cd frontend
 npm install
-npm run dev    # http://localhost:5173
+npm run dev   # http://localhost:5173
 ```
 
-数据库缺省用 PostgreSQL(compose 起);没有 PG 时把 `.env` 的 `DATABASE_URL` 改为
+没有 PostgreSQL 时,把 `.env` 的 `DATABASE_URL` 改为
 `sqlite+pysqlite:///./data/agent.db` 并重新迁移,即可用 SQLite 开发。
 
 ## 环境变量
@@ -84,35 +95,42 @@ npm run dev    # http://localhost:5173
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | DATABASE_URL | postgresql+psycopg://agent:agent@localhost:5432/agent_db | 数据库 |
-| JWT_SECRET | dev-secret-change-me | 生产务必更换 |
-| JWT_EXPIRE_MINUTES | 1440 | token 有效期 |
-| DEEPSEEK_API_KEY | 空 | LLM,缺省降级 |
-| LLM_MODEL / LLM_TIMEOUT / LLM_MAX_RETRIES | deepseek-chat / 60 / 3 | LLM 配置 |
-| SILICONFLOW_API_KEY | 空 | 向量/重排,缺省本地确定性向量 |
-| RETRIEVER | memory | memory / milvus(未实现) |
+| JWT_SECRET / JWT_EXPIRE_MINUTES | dev-secret-change-me / 1440 | 鉴权 |
+| DEEPSEEK_API_KEY | 空 | LLM(缺省降级) |
+| SILICONFLOW_API_KEY | 空 | 向量/重排(缺省本地确定性向量) |
+| RAG_CUSTOMER_BOOST | 1.15 | 客服文档检索加权(设 1.0 关闭) |
+| REDIS_URL / HISTORY_CACHE_TTL | 空 / 300 | 会话缓存(缺省内存) |
+| RATE_LIMIT_MAX / RATE_LIMIT_WINDOW_SECONDS | 10 / 60 | 消息限流 |
+| STALE_TICKET_HOURS | 24 | 工单超时升级 |
+| SCHEDULER_ENABLED | false | 后台定时任务 |
 
-## 测试
+## 评测与指标
 
 ```powershell
 cd backend
-.\.venv\Scripts\python.exe -m pytest
+.\.venv\Scripts\python.exe -m scripts.run_eval --industry ecommerce      # 意图/解决率
+.\.venv\Scripts\python.exe -m scripts.eval_retrieval                     # 检索 Recall@k/MRR/NDCG
+.\.venv\Scripts\python.exe -m scripts.eval_answer_quality               # LLM judge 一致率
 ```
 
-测试全程离线(无 Key 也全绿);Docker PG 可用时脚本会自动对 PG 全量复跑。
+检索分阶段指标表见 [docs/retrieval-metrics.md](docs/retrieval-metrics.md)。
 
 ## 目录结构
 
 ```text
 ├── backend/
-│   ├── app/            # FastAPI + Agent + RAG + 工单 + 评测
-│   ├── industry_configs/ecommerce/  # 行业配置 + 知识库 + 工具
-│   ├── eval_datasets/  # 离线评测集
-│   ├── alembic/        # 数据库迁移
+│   ├── app/            # FastAPI + Agent + RAG + 工单 + 评测 + 限流
+│   ├── industry_configs/ecommerce/  # 配置 + 知识库 + 工具
+│   ├── eval_datasets/  # 评测集(意图/检索/回答质量)
+│   ├── alembic/        # 迁移
 │   └── tests/          # pytest(100+)
 ├── frontend/           # React + Vite
-└── docker-compose.yml  # postgres + backend + frontend
+├── .github/workflows/  # CI
+└── docker-compose.yml
 ```
 
 ## 路线图
 
-Docker 一键部署 ✅ · 知识库升级 · token 级流式 · CI · Redis 缓存 · 工单超时与限流。
+阶段一(基础)✅ · 阶段二(生产化)✅ · 阶段三(深化)✅
+
+后续方向:写操作风控、知识库热更新、分布式限流、移动端。
