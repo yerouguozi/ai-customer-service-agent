@@ -1,4 +1,4 @@
-"""电商行业工具(只读查询)+ 演示种子数据。"""
+"""电商行业工具(只读 + 写操作)+ 演示种子数据。"""
 
 from app.tools.base import ToolSpec
 
@@ -32,6 +32,21 @@ def query_order(args: dict) -> dict:
     return {"order_id": order_id, **order}
 
 
+def apply_refund(args: dict) -> dict:
+    """写操作:申请退款。仅在用户确认后由工具节点调用。"""
+    order_id = str(args.get("order_id", "")).strip()
+    reason = str(args.get("reason", "")).strip()
+    order = ORDERS.get(order_id)
+    if not order:
+        return {"error": f"未找到订单 {order_id},请核对订单号。"}
+    order["refund_status"] = "已申请"
+    return {
+        "order_id": order_id,
+        "refund_status": "已申请",
+        "reason": reason or "未说明",
+    }
+
+
 TOOLS = [
     ToolSpec(
         name="query_order",
@@ -44,5 +59,23 @@ TOOLS = [
             }
         },
         handler=query_order,
+    ),
+    ToolSpec(
+        name="apply_refund",
+        description="为指定订单申请退款(写操作,需用户确认后执行)",
+        args_schema={
+            "order_id": {
+                "type": "string",
+                "required": True,
+                "description": "订单号,如 20260817001",
+            },
+            "reason": {
+                "type": "string",
+                "required": False,
+                "description": "退款原因",
+            },
+        },
+        handler=apply_refund,
+        requires_confirmation=True,
     ),
 ]

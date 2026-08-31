@@ -20,6 +20,7 @@ from app.services.ratelimit import get_rate_limiter
 from app.services.sessions import (
     add_message_with_agent,
     get_owned_conversation_or_404,
+    get_pending,
     get_recent_history,
     invalidate_history_cache,
 )
@@ -29,7 +30,6 @@ router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
 
 def rate_limit_messages(user: User = Depends(get_current_user)) -> User:
-    """滑动窗口限流:按用户限制发消息频率,超限 429。"""
     limiter = get_rate_limiter()
     if not limiter.allow(f"msg:{user.id}"):
         raise HTTPException(
@@ -132,7 +132,7 @@ def stream_message(
     _: User = Depends(rate_limit_messages),
     user: User = Depends(get_current_user),
 ) -> StreamingResponse:
-    """SSE 真流式:LLM 逐 token 推送;后台线程跑 Agent,落库用请求线程 db。"""
+    """SSE 真流式:LLM 逐 token 推送;携带上一轮 pending。"""
     conv = get_owned_conversation_or_404(db, session_id, user.id)
     now = utcnow()
     content = payload.content
@@ -146,7 +146,8 @@ def stream_message(
     db.add(user_msg)
     if conv.title == "新会话":
         conv.title = content[:30]
-    history = get_recent_history(db, conv.id)  # 未提交,不含刚加入的 user_msg
+    history = get_recent_history(db, conv.id)
+    pending = get_pending(db, conv.id)
     db.commit()
     db.refresh(user_msg)
 
@@ -159,7 +160,11 @@ def stream_message(
             if isinstance(llm, DeepSeekLLM):
                 llm = StreamingLLM(llm, q)
             box["state"] = run_agent(
-                conv.industry, content, history=history, llm=llm
+                conv.industry,
+                content,
+                history=history,
+                llm=llm,
+                pending=pending,
             )
         except Exception as exc:  # noqa: BLE001
             box["error"] = str(exc)

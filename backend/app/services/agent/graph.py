@@ -23,7 +23,7 @@ IDENTITY_PATTERNS = (
     "你是干嘛的",
 )
 
-# 定义/解释类问题:确定性进入知识问答,避免 LLM 误判为 fallback
+# 定义/解释类问题:确定性进入知识问答
 DEFINITION_PATTERNS = (
     "是什么",
     "什么是",
@@ -36,6 +36,9 @@ DEFINITION_PATTERNS = (
     "解释一下",
     "解释下",
 )
+
+CONFIRM_KEYWORDS = ("确认", "确定", "同意", "执行", "yes", "YES", "Yes")
+CANCEL_KEYWORDS = ("取消", "不要", "算了", "否", "no", "NO", "No")
 
 
 class AgentState(TypedDict, total=False):
@@ -50,6 +53,7 @@ class AgentState(TypedDict, total=False):
     needs_escalation: bool
     retries: int
     decision: str
+    pending: dict | None
 
 
 def _build_route_prompt(cfg, user_message: str, history: list[dict]) -> str:
@@ -93,7 +97,7 @@ def _build_rag_prompt(cfg, state: AgentState, sources: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def _build_tool_plan_prompt(cfg, state: AgentState) -> str:
+def _build_tool_plan_prompt(cfg, state: AgentState, pending: dict | None = None) -> str:
     registry = get_tool_registry(cfg.key)
     lines = [
         "你是工具调用规划器。根据用户消息选择工具并填写参数。",
@@ -104,14 +108,19 @@ def _build_tool_plan_prompt(cfg, state: AgentState) -> str:
         spec = registry.get(name)
         lines.append(f"- {spec.name}: {spec.description};参数: {spec.args_schema}")
     lines.append("")
-    lines.append(f"用户消息: {state['user_message']}")
+    if pending and pending.get("type") == "clarification":
+        lines.append(
+            f"提示:上一次缺少参数,追问为:'{pending.get('message', '')}'"
+        )
+        lines.append("请根据用户最新回复,为同一工具补全参数。")
+    lines.append(f"用户最新消息: {state['user_message']}")
     lines.append('只输出 JSON: {"tool": "...", "args": {...}}')
     return "\n".join(lines)
 
 
 def _build_tool_answer_prompt(cfg, state: AgentState, tool_name: str, result: dict) -> str:
     lines = [
-        f"你是{cfg.display_name}。下面是一次只读工具查询返回的真实数据,请据此回答用户,不要编造。",
+        f"你是{cfg.display_name}。下面是一次工具调用返回的真实数据,请据此回答用户,不要编造。",
         f"工具: {tool_name}",
         f"返回数据: {result}",
         "",
@@ -123,18 +132,64 @@ def _build_tool_answer_prompt(cfg, state: AgentState, tool_name: str, result: di
     return "\n".join(lines)
 
 
+def _missing_args(spec, args: dict) -> list[str]:
+    return [
+        name
+        for name, meta in (spec.args_schema or {}).items()
+        if meta.get("required") and not str(args.get(name, "")).strip()
+    ]
+
+
+def _missing_args_message(spec, missing: list[str]) -> str:
+    parts = [
+        (spec.args_schema.get(name) or {}).get("description", name) for name in missing
+    ]
+    return "请提供" + "、".join(parts)
+
+
+def _execute_or_confirm(cfg, state: AgentState, llm, registry, spec, args: dict) -> dict:
+    """只读工具直接执行;写工具先设置确认 pending,不执行。"""
+    if getattr(spec, "requires_confirmation", False):
+        message = f"确认要为订单 {args.get('order_id', '')} 申请退款吗?回复'确认'执行,或'取消'放弃。"
+        pending = {
+            "type": "confirmation",
+            "tool": spec.name,
+            "args": args,
+            "message": message,
+        }
+        return {
+            "reply": message,
+            "tool_calls": [
+                {"tool": spec.name, "args": args, "status": "awaiting", "pending": pending}
+            ],
+        }
+    try:
+        result = spec.handler(args)
+    except Exception:
+        result = {"error": "工具执行失败,请稍后再试。"}
+    tool_call = {"tool": spec.name, "args": args, "result": result}
+    try:
+        reply = llm.chat(_build_tool_answer_prompt(cfg, state, spec.name, result))
+    except Exception:
+        reply = ""
+    return {"reply": reply, "tool_calls": [tool_call]}
+
+
 def build_graph(industry: str, llm: LLM | None = None):
     cfg = get_industry(industry)
 
     def route(state: AgentState) -> dict:
+        # 0) 存在待处理交互(澄清/确认)→ 直接进工具节点
+        if state.get("pending"):
+            return {"intent": "tool_query", "confidence": 1.0}
         text = state["user_message"]
-        # 1) 身份预检:直接自我介绍,优先于一切
+        # 1) 身份预检
         if any(p in text for p in IDENTITY_PATTERNS):
             return {"intent": "greet", "confidence": 1.0}
-        # 2) 定义/解释类预检:"利润是什么"这类问题直接进知识问答
+        # 2) 定义/解释类预检
         if any(p in text for p in DEFINITION_PATTERNS):
             return {"intent": "rag_qa", "confidence": 0.9}
-        # 3) 确定性预检:命中转人工关键词,不花 LLM 调用
+        # 3) 转人工关键词预检
         if any(kw in text for kw in cfg.escalation_keywords):
             return {"intent": "escalate", "confidence": 1.0}
         if llm is None:
@@ -174,9 +229,98 @@ def build_graph(industry: str, llm: LLM | None = None):
         return {"reply": reply, "sources": sources}
 
     def tool(state: AgentState) -> dict:
-        """工具节点:LLM 规划 → 执行 handler(事实来源)→ LLM 格式化回答。"""
+        """工具节点:澄清/确认/正常三路。"""
         if llm is None:
             return {"reply": cfg.fallback, "tool_calls": []}
+        registry = get_tool_registry(cfg.key)
+        pending = state.get("pending")
+
+        # 分支 1:待确认
+        if pending and pending.get("type") == "confirmation":
+            text = state["user_message"]
+            if any(k in text for k in CONFIRM_KEYWORDS):
+                spec = registry.get(pending["tool"])
+                if spec is None:
+                    return {
+                        "reply": "该操作暂不支持。",
+                        "tool_calls": [{"tool": pending["tool"], "status": "error"}],
+                    }
+                result = spec.handler(pending.get("args") or {})
+                try:
+                    reply = llm.chat(
+                        _build_tool_answer_prompt(cfg, state, spec.name, result)
+                    )
+                except Exception:
+                    reply = ""
+                return {
+                    "reply": reply,
+                    "tool_calls": [
+                        {
+                            "tool": spec.name,
+                            "args": pending.get("args"),
+                            "result": result,
+                            "status": "done",
+                        }
+                    ],
+                }
+            if any(k in text for k in CANCEL_KEYWORDS):
+                return {
+                    "reply": "好的,已取消本次操作。",
+                    "tool_calls": [{"tool": pending["tool"], "status": "cancelled"}],
+                }
+            return {
+                "reply": "请回复'确认'以继续,或回复'取消'放弃。",
+                "tool_calls": [
+                    {
+                        "tool": pending["tool"],
+                        "status": "awaiting",
+                        "pending": pending,
+                    }
+                ],
+            }
+
+        # 分支 2:待澄清
+        if pending and pending.get("type") == "clarification":
+            try:
+                plan = llm.chat_json(_build_tool_plan_prompt(cfg, state, pending=pending))
+                tool_name = str(plan.get("tool") or pending.get("tool") or "")
+                args = {**(pending.get("args") or {}), **(plan.get("args") or {})}
+            except Exception:
+                return {
+                    "reply": "抱歉,暂时无法处理该查询,建议转人工客服。",
+                    "tool_calls": [],
+                    "needs_escalation": True,
+                }
+            spec = registry.get(tool_name)
+            if spec is None:
+                return {
+                    "reply": "抱歉,该查询类型暂不支持,建议转人工客服。",
+                    "tool_calls": [{"tool": tool_name, "error": "unknown_tool"}],
+                    "needs_escalation": True,
+                }
+            missing = _missing_args(spec, args)
+            if missing:
+                message = _missing_args_message(spec, missing)
+                new_pending = {
+                    "type": "clarification",
+                    "tool": tool_name,
+                    "args": args,
+                    "message": message,
+                }
+                return {
+                    "reply": message,
+                    "tool_calls": [
+                        {
+                            "tool": tool_name,
+                            "args": args,
+                            "status": "awaiting",
+                            "pending": new_pending,
+                        }
+                    ],
+                }
+            return _execute_or_confirm(cfg, state, llm, registry, spec, args)
+
+        # 分支 3:正常规划
         try:
             plan = llm.chat_json(_build_tool_plan_prompt(cfg, state))
             tool_name = str(plan.get("tool", ""))
@@ -187,7 +331,6 @@ def build_graph(industry: str, llm: LLM | None = None):
                 "tool_calls": [],
                 "needs_escalation": True,
             }
-        registry = get_tool_registry(cfg.key)
         spec = registry.get(tool_name)
         if spec is None:
             return {
@@ -195,27 +338,36 @@ def build_graph(industry: str, llm: LLM | None = None):
                 "tool_calls": [{"tool": tool_name, "error": "unknown_tool"}],
                 "needs_escalation": True,
             }
-        try:
-            result = spec.handler(args)
-        except Exception:
-            result = {"error": "工具执行失败,请稍后再试。"}
-        tool_call = {"tool": spec.name, "args": args, "result": result}
-        try:
-            reply = llm.chat(_build_tool_answer_prompt(cfg, state, spec.name, result))
-        except Exception:
-            reply = ""
-        return {"reply": reply, "tool_calls": [tool_call]}
+        missing = _missing_args(spec, args)
+        if missing:
+            message = _missing_args_message(spec, missing)
+            new_pending = {
+                "type": "clarification",
+                "tool": tool_name,
+                "args": args,
+                "message": message,
+            }
+            return {
+                "reply": message,
+                "tool_calls": [
+                    {
+                        "tool": tool_name,
+                        "args": args,
+                        "status": "awaiting",
+                        "pending": new_pending,
+                    }
+                ],
+            }
+        return _execute_or_confirm(cfg, state, llm, registry, spec, args)
 
     def fallback(state: AgentState) -> dict:
         return {"reply": cfg.fallback}
 
     def escalate(state: AgentState) -> dict:
-        # 审查员判定转人工时已给出兜底回复,保留它;直接路由过来则用默认文案
         reply = state.get("reply") or "正在为您转接人工客服,请稍候。"
         return {"reply": reply, "needs_escalation": True}
 
     def review(state: AgentState) -> dict:
-        """确定性审查:回复非空、rag_qa 必须有引用、tool_query 必须有工具调用且状态值入回答。"""
         reply = (state.get("reply") or "").strip()
         bad = (not reply) or ("【" in reply)
         intent = state.get("intent")
@@ -292,8 +444,9 @@ def run_agent(
     user_message: str,
     history: list[dict] | None = None,
     llm: LLM | None = None,
+    pending: dict | None = None,
 ) -> AgentState:
-    """跑一遍客服链路,返回最终状态(含 reply / sources / tool_calls / intent)。"""
+    """跑一遍客服链路;pending 为上一轮遗留的澄清/确认状态。"""
     llm = llm if llm is not None else get_llm()
     graph = build_graph(industry, llm)
     initial: AgentState = {
@@ -302,4 +455,6 @@ def run_agent(
         "history": history or [],
         "retries": 0,
     }
+    if pending:
+        initial["pending"] = pending
     return graph.invoke(initial)

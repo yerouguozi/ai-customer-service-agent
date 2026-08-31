@@ -4,12 +4,13 @@ from typing import Callable
 
 @dataclass
 class ToolSpec:
-    """一个只读工具的声明:名称 / 描述 / 参数说明 / 执行函数。"""
+    """一个工具的声明:名称 / 描述 / 参数说明 / 执行函数。"""
 
     name: str
     description: str
     args_schema: dict
     handler: Callable[[dict], dict]
+    requires_confirmation: bool = False
 
 
 class ToolRegistry:

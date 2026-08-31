@@ -1,6 +1,7 @@
 from app.services.agent.graph import run_agent
 from app.services.agent.llm import get_llm
 from app.services.industry.registry import get_industry
+from app.tools.registry import get_tool_registry
 
 
 class FakeLLM:
@@ -26,6 +27,13 @@ class FakeLLM:
         return "根据知识库,利润由收入减成本构成。[1]"
 
 
+def _order_status(order_id: str) -> str:
+    result = get_tool_registry("ecommerce").get("query_order").handler(
+        {"order_id": order_id}
+    )
+    return result.get("status", "")
+
+
 def test_get_llm_without_key_returns_none():
     assert get_llm() is None
 
@@ -45,7 +53,6 @@ def test_are_you_human_not_escalate():
 
 
 def test_definition_question_routes_to_rag():
-    """定义类问题('利润是什么')确定性进知识问答,即使 LLM 误判 fallback。"""
     fake = FakeLLM(route={"intent": "fallback", "confidence": 0.2})
     result = run_agent("ecommerce", "利润是什么", llm=fake)
     assert result["intent"] == "rag_qa"
@@ -150,6 +157,90 @@ def test_tool_without_llm_falls_back():
     result = run_agent("ecommerce", "我的订单到哪了", llm=None)
     assert result["intent"] == "fallback"
     assert result["reply"] == get_industry("ecommerce").fallback
+
+
+def test_clarification_then_success():
+    """缺参澄清:反问订单号 → 补齐后重试工具成功。"""
+    fake1 = FakeLLM(
+        json_replies=[
+            {"intent": "tool_query", "confidence": 0.9},
+            {"tool": "query_order", "args": {}},
+        ],
+    )
+    r1 = run_agent("ecommerce", "我的订单到哪了", llm=fake1)
+    assert r1["intent"] == "tool_query"
+    assert "订单号" in r1["reply"]
+    assert r1["tool_calls"][-1]["status"] == "awaiting"
+    pending = r1["tool_calls"][-1]["pending"]
+    assert pending["type"] == "clarification"
+
+    fake2 = FakeLLM(
+        json_replies=[{"tool": "query_order", "args": {"order_id": "20260817001"}}],
+        replies=["您的订单 20260817001 已发货,顺丰速运。"],
+    )
+    r2 = run_agent("ecommerce", "20260817001", llm=fake2, pending=pending)
+    assert "已发货" in r2["reply"]
+    assert r2["tool_calls"][-1]["result"]["status"] == "已发货"
+
+
+def test_write_tool_confirmation_flow():
+    """写工具:先确认,确认后执行,种子数据生效。"""
+    fake1 = FakeLLM(
+        json_replies=[
+            {"intent": "tool_query", "confidence": 0.9},
+            {"tool": "apply_refund", "args": {"order_id": "20260817002"}},
+        ],
+    )
+    r1 = run_agent("ecommerce", "帮我申请退款", llm=fake1)
+    assert "确认" in r1["reply"]
+    assert r1["tool_calls"][-1]["status"] == "awaiting"
+    pending = r1["tool_calls"][-1]["pending"]
+    assert pending["type"] == "confirmation"
+
+    fake2 = FakeLLM(replies=["已为订单 20260817002 提交退款申请。"])
+    r2 = run_agent("ecommerce", "确认", llm=fake2, pending=pending)
+    assert "退款" in r2["reply"]
+    assert r2["tool_calls"][-1]["status"] == "done"
+    assert _order_status("20260817002") == "已签收"
+    refunded = get_tool_registry("ecommerce").get("query_order").handler(
+        {"order_id": "20260817002"}
+    )
+    assert refunded["refund_status"] == "已申请"
+
+
+def test_write_tool_cancel():
+    """取消:不执行写操作。"""
+    fake1 = FakeLLM(
+        json_replies=[
+            {"intent": "tool_query", "confidence": 0.9},
+            {"tool": "apply_refund", "args": {"order_id": "20260817003"}},
+        ],
+    )
+    r1 = run_agent("ecommerce", "申请退款", llm=fake1)
+    pending = r1["tool_calls"][-1]["pending"]
+
+    r2 = run_agent("ecommerce", "取消", llm=FakeLLM(), pending=pending)
+    assert "取消" in r2["reply"]
+    order = get_tool_registry("ecommerce").get("query_order").handler(
+        {"order_id": "20260817003"}
+    )
+    assert "refund_status" not in order
+
+
+def test_confirmation_reask():
+    """无关回复:继续询问确认。"""
+    fake1 = FakeLLM(
+        json_replies=[
+            {"intent": "tool_query", "confidence": 0.9},
+            {"tool": "apply_refund", "args": {"order_id": "20260817001"}},
+        ],
+    )
+    r1 = run_agent("ecommerce", "申请退款", llm=fake1)
+    pending = r1["tool_calls"][-1]["pending"]
+
+    r2 = run_agent("ecommerce", "随便聊聊", llm=FakeLLM(), pending=pending)
+    assert "确认" in r2["reply"]
+    assert r2["tool_calls"][-1]["status"] == "awaiting"
 
 
 def test_api_rag_message_with_fake_llm(client, monkeypatch):

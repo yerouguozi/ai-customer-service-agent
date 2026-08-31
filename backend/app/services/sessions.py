@@ -51,16 +51,35 @@ def get_recent_history(db: Session, conversation_id: UUID, limit: int = 6) -> li
 
 
 def invalidate_history_cache(conversation_id: UUID) -> None:
-    """新增消息后调用,防止读到旧历史(缓存写后失效)。"""
     history_cache.delete(history_key(conversation_id))
+
+
+def get_pending(db: Session, conversation_id: UUID) -> dict | None:
+    """从最后一条 assistant 消息读取待处理交互(澄清/确认),没有则 None。"""
+    msg = db.scalars(
+        select(Message)
+        .where(
+            Message.conversation_id == conversation_id,
+            Message.role == MessageRole.assistant,
+        )
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(1)
+    ).first()
+    if not msg or not msg.tool_calls:
+        return None
+    last = msg.tool_calls[-1]
+    if isinstance(last, dict) and last.get("status") == "awaiting":
+        return last.get("pending")
+    return None
 
 
 def add_message_with_agent(
     db: Session, conv: Conversation, content: str, llm=None
 ) -> tuple[Message, Message]:
-    """写入用户消息,跑 Agent 链路生成回复;判定需转人工时自动建单。"""
+    """写入用户消息,跑 Agent 链路生成回复;携带上一轮 pending。"""
     now = utcnow()
     history = _recent_history(db, conv.id)
+    pending = get_pending(db, conv.id)
 
     user_msg = Message(
         conversation_id=conv.id,
@@ -73,7 +92,9 @@ def add_message_with_agent(
     if conv.title == "新会话":
         conv.title = content[:30]
 
-    result = run_agent(conv.industry, content, history=history, llm=llm)
+    result = run_agent(
+        conv.industry, content, history=history, llm=llm, pending=pending
+    )
     if result.get("needs_escalation"):
         create_ticket_if_needed(
             db, conv, category=result.get("intent"), summary=content
@@ -85,7 +106,6 @@ def add_message_with_agent(
         intent=result.get("intent"),
         sources=result.get("sources"),
         tool_calls=result.get("tool_calls"),
-        # 回复比用户消息晚 1 微秒,保证按时间排序时顺序确定
         created_at=now + timedelta(microseconds=1),
     )
     db.add(assistant_msg)
