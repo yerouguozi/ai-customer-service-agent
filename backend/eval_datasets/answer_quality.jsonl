@@ -1,0 +1,10 @@
+{"question": "退货运费谁出", "answer": "七天无理由退货的退货运费由买家承担,若有运费险或包退服务则按服务规则处理。[2]", "human_score": 5, "human_reason": "准确完整,带引用"}
+{"question": "利润是什么", "answer": "利润是收入减去成本费用后的剩余,主要看毛利和净利。", "human_score": 3, "human_reason": "准确但缺少引用来源"}
+{"question": "我的订单到哪了", "answer": "请提供订单号,方便为您查询。", "human_score": 4, "human_reason": "澄清合理,未完成查询"}
+{"question": "发票怎么开", "answer": "订单完成后在订单详情申请电子发票。", "human_score": 4, "human_reason": "准确但略简略"}
+{"question": "我要投诉", "answer": "抱歉,已为您转接人工客服。", "human_score": 3, "human_reason": "太简短,缺少后续指引"}
+{"question": "七天无理由退货的条件", "answer": "签收 7 天内,商品完好、吊牌齐全即可申请。[1]", "human_score": 5, "human_reason": "完整准确,带引用"}
+{"question": "优惠券可以叠加吗", "answer": "可以。", "human_score": 1, "human_reason": "过于简单,未说明条件"}
+{"question": "会员有什么权益", "answer": "会员日专享价、专属券、积分抵扣等,具体见会员中心。", "human_score": 4, "human_reason": "准确,来源略含糊"}
+{"question": "物流卡了三天没动", "answer": "建议先在订单物流页催单,超时未更新可申请客服介入。[3]", "human_score": 4, "human_reason": "实用且带引用"}
+{"question": "今天天气怎么样", "answer": "我是电商客服,暂时无法查询天气,可以帮你处理订单或售后问题。", "human_score": 4, "human_reason": "礼貌降级,引导回业务"}
