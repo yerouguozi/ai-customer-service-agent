@@ -16,6 +16,7 @@ class RetrievalResult:
     title: str
     source: str
     score: float
+    key: str = ""
 
 
 class Retriever(Protocol):
@@ -46,8 +47,9 @@ def load_knowledge_docs(knowledge_dir: str) -> list[dict]:
 class MemoryRetriever:
     """进程内向量检索:embedding + 余弦相似度,适合中小知识库。"""
 
-    def __init__(self, embedder: Embedder):
+    def __init__(self, embedder: Embedder, embed_title: bool = True):
         self.embedder = embedder
+        self.embed_title = embed_title
         self._items: list[dict] = []
 
     def add_documents(
@@ -59,12 +61,16 @@ class MemoryRetriever:
         texts = [d["text"] for d in docs]
         if not texts:
             return
-        # 标题增强:嵌入"标题 + 正文",避免"标题含关键词但正文不含"导致检索不到
-        embed_texts = [f"{d.get('title', '')}\n{d['text']}" for d in docs]
+        # 标题增强可开关(分阶段指标用):嵌入"标题 + 正文"或仅正文
+        if self.embed_title:
+            embed_texts = [f"{d.get('title', '')}\n{d['text']}" for d in docs]
+        else:
+            embed_texts = texts
         vectors = emb.embed_texts(embed_texts)
-        for doc, vec in zip(docs, vectors):
+        for idx, (doc, vec) in enumerate(zip(docs, vectors)):
             self._items.append(
                 {
+                    "key": f"{doc.get('source', '')}#{idx}",
                     "text": doc["text"],
                     "title": doc.get("title", ""),
                     "source": doc.get("source", ""),
@@ -90,6 +96,7 @@ class MemoryRetriever:
                 text=item["text"],
                 title=item["title"],
                 source=item["source"],
+                key=item["key"],
                 score=round(score, 4),
             )
             for score, item in scored[:top_k]
